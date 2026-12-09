@@ -19,6 +19,9 @@ retention cleanup, and graceful executor draining.
 - `somer-server`: versioned HTTP API and durable job store.
 - Integrated worker: default single-machine execution, suitable for a desktop or lab server.
 - `somer-agent`: optional remote worker for jobs that must survive a client closing.
+  An "agent" in SOMER is this worker program, not an AI agent.
+- `somer-mcp`: lets an AI assistant submit jobs and read their results, over
+  the Model Context Protocol.
 - `somer-protocol`: shared Rust request and response models.
 - `@somer/client`: shared TypeScript client used by Desktop and Studio.
 - `openapi/somer-v1.yaml`: language-neutral API contract.
@@ -101,6 +104,26 @@ Configure lifecycle behavior with `SOMER_JOB_TTL_DAYS` (default 30),
 The integrated worker and agent share the same user-facing API. Scheduler,
 container, Galaxy, and Nextflow adapters should implement the same internal
 executor boundary without changing Desktop or Studio.
+
+## Use from an AI assistant
+
+`somer-mcp` is an MCP server: an assistant such as Claude Code, Claude Desktop,
+Copilot or Cursor starts it and talks to it over standard input and output. It
+calls SOMER's user API with a user token, so the assistant can submit BioLang,
+wait for the job, and read its output, tables and files, in this conversation
+or a later one.
+
+```powershell
+cargo build --release -p somer-mcp
+claude mcp add somer -e SOMER_TOKEN=user-token -- C:\tools\somer-mcp.exe --root C:\data\outbreak
+```
+
+Copy `target\release\somer-mcp.exe` where it should live first (`C:\tools`
+here). `SOMER_SERVER` defaults to `http://127.0.0.1:8787`. `--root` names the folder
+whose files the assistant may upload as job inputs (default: the current
+folder). Shell jobs are refused unless it is started with `--allow-shell`, and
+`--read-only` leaves out the tools that submit or cancel jobs. For quick work on
+local data with no server, BioLang's own `bl mcp` is simpler.
 
 ## Production boundary
 

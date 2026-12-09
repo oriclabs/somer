@@ -3,6 +3,7 @@ members = [
   "crates/somer-protocol",
   "crates/somer-server",
   "crates/somer-agent",
+  "crates/somer-mcp",
 ]
 resolver = "2"
 

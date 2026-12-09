@@ -18,8 +18,8 @@ tags:
     description: Upload large input files before a job runs.
   - name: Artifacts
     description: Files a job wrote.
-  - name: Agents
-    description: Used by somer-agent, with an agent token. Clients do not call these.
+  - name: Workers
+    description: Called by somer-agent, the program that runs jobs on another computer, with an agent token. Clients and AI assistants do not call these; they use the endpoints above.
 paths:
   /healthz:
     get:
@@ -303,7 +303,7 @@ paths:
   /v1/agent/register:
     post:
       summary: Tell the server what this agent can run
-      tags: [Agents]
+      tags: [Workers]
       requestBody:
         required: true
         content:
@@ -316,7 +316,7 @@ paths:
   /v1/agent/jobs:lease:
     post:
       summary: Take the next job this agent can run
-      tags: [Agents]
+      tags: [Workers]
       responses:
         "200":
           description: Oldest queued job supported by the registered agent
@@ -331,7 +331,7 @@ paths:
       - $ref: "#/components/parameters/JobId"
     post:
       summary: Report that the job is still running, and learn whether it was cancelled
-      tags: [Agents]
+      tags: [Workers]
       requestBody:
         required: true
         content:
@@ -350,7 +350,7 @@ paths:
       - $ref: "#/components/parameters/JobId"
     post:
       summary: Send output or a result from the job
-      tags: [Agents]
+      tags: [Workers]
       requestBody:
         required: true
         content:
@@ -365,7 +365,7 @@ paths:
       - $ref: "#/components/parameters/JobId"
     post:
       summary: Report how the job ended
-      tags: [Agents]
+      tags: [Workers]
       requestBody:
         required: true
         content:
@@ -389,7 +389,7 @@ paths:
           type: string
     get:
       summary: Download one of the job's input files
-      tags: [Agents]
+      tags: [Workers]
       responses:
         "200":
           description: Streaming staged input for the worker holding the lease
@@ -405,7 +405,7 @@ paths:
           type: string
     put:
       summary: Upload a file the job wrote
-      tags: [Agents]
+      tags: [Workers]
       requestBody:
         required: true
         content:

@@ -1249,6 +1249,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "somer-mcp"
+version = "0.1.3"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "somer-protocol",
+ "somer-server",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "somer-protocol"
 version = "0.1.3"
 dependencies = [
