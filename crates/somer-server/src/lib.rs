@@ -968,20 +968,20 @@ async fn download_artifact(
         .await
         .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
     let size = file.metadata().await.map_err(ApiError::internal)?.len();
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("bytes="))
-        .and_then(|value| value.split_once('-'))
-        .and_then(|(start, end)| {
-            let start = start.parse::<u64>().ok()?;
-            let end = if end.is_empty() {
-                (start + 8 * 1024 * 1024 - 1).min(size.saturating_sub(1))
-            } else {
-                end.parse::<u64>().ok()?.min(size.saturating_sub(1))
-            };
-            (start <= end && start < size).then_some((start, end))
-        });
+    let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()) {
+        Some(value) => match byte_range(value, size) {
+            ByteRange::Satisfiable(start, end) => Some((start, end)),
+            ByteRange::Unsatisfiable => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                    .body(Body::empty())
+                    .map_err(ApiError::internal);
+            }
+            ByteRange::Ignored => None,
+        },
+        None => None,
+    };
     let (status, content_range, content_length, body) = if let Some((start, end)) = range {
         file.seek(SeekFrom::Start(start)).await.map_err(ApiError::internal)?;
         let length = end - start + 1;
@@ -1004,12 +1004,11 @@ async fn download_artifact(
         .header(header::CONTENT_LENGTH, content_length)
         .header(
             header::CONTENT_DISPOSITION,
-            format!(
-                "attachment; filename=\"{}\"",
+            content_disposition(
                 relative
                     .file_name()
                     .and_then(|value| value.to_str())
-                    .unwrap_or("artifact")
+                    .unwrap_or("artifact"),
             ),
         );
     if let Some(content_range) = content_range {
@@ -1018,6 +1017,83 @@ async fn download_artifact(
     builder
         .body(body)
         .map_err(ApiError::internal)
+}
+
+/// The most served for an open-ended range (`bytes=N-`), so a client that
+/// asks for "the rest" of a large artifact gets it a piece at a time.
+const OPEN_RANGE_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// What a Range header asks of a file of `size` bytes (RFC 9110, 14.1).
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    /// Bytes `start..=end`.
+    Satisfiable(u64, u64),
+    /// A valid range that lies outside the file: 416.
+    Unsatisfiable,
+    /// Not a single byte range this server reads: served as if absent.
+    Ignored,
+}
+
+fn byte_range(header: &str, size: u64) -> ByteRange {
+    let Some((first, last)) = header
+        .trim()
+        .strip_prefix("bytes=")
+        .filter(|spec| !spec.contains(','))
+        .and_then(|spec| spec.split_once('-'))
+    else {
+        return ByteRange::Ignored;
+    };
+    let (first, last) = (first.trim(), last.trim());
+    if first.is_empty() {
+        // The last `last` bytes.
+        return match last.parse::<u64>() {
+            Ok(0) => ByteRange::Unsatisfiable,
+            Ok(_) if size == 0 => ByteRange::Unsatisfiable,
+            Ok(count) => ByteRange::Satisfiable(size.saturating_sub(count), size - 1),
+            Err(_) => ByteRange::Ignored,
+        };
+    }
+    let Ok(start) = first.parse::<u64>() else {
+        return ByteRange::Ignored;
+    };
+    let end = if last.is_empty() {
+        start.saturating_add(OPEN_RANGE_LIMIT - 1)
+    } else {
+        match last.parse::<u64>() {
+            Ok(end) if end >= start => end,
+            _ => return ByteRange::Ignored,
+        }
+    };
+    if start >= size {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Satisfiable(start, end.min(size - 1))
+}
+
+/// `Content-Disposition` for a download named `name` (RFC 6266): an ASCII
+/// stand-in in `filename`, with quotes, backslashes and anything outside
+/// printable ASCII replaced, and the real name, percent-encoded as UTF-8,
+/// in `filename*`.
+fn content_disposition(name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| {
+            if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
 async fn register_agent(
@@ -3762,5 +3838,189 @@ mod tests {
         let retry = jobs.iter().find(|job| job["attempt"] == 2).unwrap();
         assert_eq!(retry["retryOf"], id);
         assert_eq!(retry["status"], "queued");
+    }
+
+    /// Submits a job for alice, leases it to the worker, and uploads one
+    /// artifact at `path` (URL-encoded): the job's id.
+    async fn job_with_artifact(app: &axum::Router, path: &str, body: &'static str) -> String {
+        let submitted = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/v1/jobs",
+                Some("alice"),
+                Some(json!({ "name": "a.bl", "entrypoint": "a.bl", "source": "1" })),
+            ))
+            .await
+            .expect("submit");
+        let id = json_body(submitted).await["id"].as_str().unwrap().to_string();
+        let lease = app
+            .clone()
+            .oneshot(request("POST", "/v1/agent/jobs:lease", Some("worker"), None))
+            .await
+            .expect("lease");
+        assert_eq!(lease.status(), StatusCode::OK);
+        let upload = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/agent/jobs/{id}/artifacts/{path}"))
+            .header(header::AUTHORIZATION, "Bearer worker")
+            .body(Body::from(body))
+            .expect("upload request");
+        let upload = app.clone().oneshot(upload).await.expect("upload");
+        assert_eq!(upload.status(), StatusCode::CREATED);
+        id
+    }
+
+    fn download(id: &str, path: &str, range: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/jobs/{id}/artifacts/{path}"))
+            .header(header::AUTHORIZATION, "Bearer alice");
+        if let Some(range) = range {
+            builder = builder.header(header::RANGE, range);
+        }
+        builder.body(Body::empty()).expect("download request")
+    }
+
+    #[tokio::test]
+    async fn an_artifact_with_any_name_downloads_under_that_name() {
+        let (app, _data) = app().await;
+        let id = job_with_artifact(&app, "r%C3%A9sultat%20final.csv", "a,b\n").await;
+        let response = app
+            .clone()
+            .oneshot(download(&id, "r%C3%A9sultat%20final.csv", None))
+            .await
+            .expect("download");
+        assert_eq!(response.status(), StatusCode::OK);
+        // An ASCII stand-in for old clients, and the real name (RFC 6266).
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"r_sultat final.csv\"; filename*=UTF-8''r%C3%A9sultat%20final.csv"
+        );
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), "a,b\n");
+    }
+
+    #[tokio::test]
+    async fn ranges_past_the_end_are_refused_and_suffix_ranges_are_served() {
+        let (app, _data) = app().await;
+        let id = job_with_artifact(&app, "qc.svg", "<svg></svg>").await;
+
+        let past = app
+            .clone()
+            .oneshot(download(&id, "qc.svg", Some("bytes=50-")))
+            .await
+            .expect("past the end");
+        assert_eq!(past.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(past.headers()[header::CONTENT_RANGE], "bytes */11");
+
+        let last = app
+            .clone()
+            .oneshot(download(&id, "qc.svg", Some("bytes=-3")))
+            .await
+            .expect("suffix");
+        assert_eq!(last.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(last.headers()[header::CONTENT_RANGE], "bytes 8-10/11");
+        assert_eq!(to_bytes(last.into_body(), 1024).await.unwrap(), "vg>");
+
+        // A Range header that does not parse is ignored, as RFC 9110 says.
+        let junk = app
+            .oneshot(download(&id, "qc.svg", Some("bytes=abc")))
+            .await
+            .expect("junk");
+        assert_eq!(junk.status(), StatusCode::OK);
+        assert_eq!(to_bytes(junk.into_body(), 1024).await.unwrap(), "<svg></svg>");
+    }
+
+    #[test]
+    fn range_headers_are_read_as_rfc_9110_says() {
+        use super::{ByteRange::*, byte_range};
+        assert_eq!(byte_range("bytes=0-3", 11), Satisfiable(0, 3));
+        assert_eq!(byte_range("bytes=5-", 11), Satisfiable(5, 10));
+        assert_eq!(byte_range("bytes=0-99", 11), Satisfiable(0, 10));
+        assert_eq!(byte_range("bytes=-3", 11), Satisfiable(8, 10));
+        assert_eq!(byte_range("bytes=-50", 11), Satisfiable(0, 10));
+        assert_eq!(byte_range("bytes=11-", 11), Unsatisfiable);
+        assert_eq!(byte_range("bytes=-0", 11), Unsatisfiable);
+        assert_eq!(byte_range("bytes=0-", 0), Unsatisfiable);
+        assert_eq!(byte_range("bytes=-5", 0), Unsatisfiable);
+        assert_eq!(byte_range("bytes=5-2", 11), Ignored);
+        assert_eq!(byte_range("bytes=0-1,4-5", 11), Ignored);
+        assert_eq!(byte_range("items=0-1", 11), Ignored);
+        assert_eq!(byte_range("bytes=x-1", 11), Ignored);
+    }
+
+    #[test]
+    fn quotes_and_backslashes_cannot_break_out_of_the_file_name() {
+        assert_eq!(
+            super::content_disposition("a\"b\\c.txt"),
+            "attachment; filename=\"a_b_c.txt\"; filename*=UTF-8''a%22b%5Cc.txt"
+        );
+    }
+
+    /// A job can leave links in its workspace pointing anywhere the server
+    /// can read. Collecting artifacts must not follow them, or the target's
+    /// contents would be served as the job's artifacts.
+    #[tokio::test]
+    async fn collecting_artifacts_does_not_follow_links_out_of_the_workspace() {
+        let data = TempDir::new().expect("data");
+        let (_app, handle) = super::build_app_with_handle(AppConfig {
+            data_dir: data.path().to_path_buf(),
+            biolang_bin: "bl".into(),
+            tokens: "alice=user:alice:Alice".to_string(),
+            execution_mode: ExecutionMode::Agent,
+            allowed_executors: vec!["biolang".to_string()],
+            max_concurrent_jobs: 1,
+            default_job_ttl: None,
+            cleanup_interval: Duration::from_secs(3_600),
+            shutdown_timeout: Duration::from_secs(5),
+            allow_unsafe_integrated_shell: false,
+        })
+        .await
+        .expect("app");
+
+        let outside = TempDir::new().expect("outside");
+        std::fs::create_dir(outside.path().join("secrets")).unwrap();
+        std::fs::write(outside.path().join("secrets").join("key.txt"), "secret").unwrap();
+        std::fs::write(outside.path().join("file.txt"), "secret").unwrap();
+
+        let work = TempDir::new().expect("work");
+        std::fs::write(work.path().join("result.txt"), "ok").unwrap();
+        // A directory link: a junction on Windows, which needs no privilege
+        // to make; a symlink elsewhere, with a file symlink beside it.
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(work.path().join("linked"))
+                .arg(outside.path().join("secrets"))
+                .output()
+                .expect("mklink");
+            assert!(made.status.success(), "mklink /J failed: {made:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path().join("secrets"), work.path().join("linked"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("file.txt"),
+                work.path().join("linked.txt"),
+            )
+            .unwrap();
+        }
+
+        let id = uuid::Uuid::new_v4();
+        super::collect_artifacts(&handle.0, id, work.path(), "main.bl", &[], &[])
+            .await
+            .expect("collect");
+        let artifacts = super::artifacts_dir(&handle.0, id);
+        assert!(artifacts.join("result.txt").is_file());
+        assert!(
+            !artifacts.join("linked").join("key.txt").exists(),
+            "followed a directory link out of the workspace"
+        );
+        assert!(
+            !artifacts.join("linked.txt").exists(),
+            "followed a file link out of the workspace"
+        );
     }
 }
