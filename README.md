@@ -3,7 +3,9 @@
 SOMER runs BioLang jobs for BioLang Studio and Desktop, on your own computer or
 on a lab server, and keeps their output, results and files after the window
 that started them has closed. You run it yourself; documentation is at
-[somer.biolang.dev](https://somer.biolang.dev), built from [`site/`](site/).
+[somer.biolang.dev](https://somer.biolang.dev), built from the `somer-website`
+repository. When `openapi/somer-v1.yaml` changes, run `node sync-openapi.mjs`
+there so the site's API reference follows.
 
 The name stands for Scalable Omics Management and Execution Runtime. SOMER is a
 separate program from BioLang: BioLang is one executor (shell commands are
