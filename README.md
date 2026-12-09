@@ -25,13 +25,23 @@ From this directory:
 
 ```powershell
 $env:SOMER_BIOLANG_BIN = "C:\work\bio\biolang\target\debug\bl.exe"
-$env:SOMER_TOKENS = "dev-user=user:developer:Developer"
+$env:SOMER_DEV_MODE = "true"
 cargo run -p somer-server
 ```
 
-The API listens on `http://127.0.0.1:8787`. Use `dev-user` in local Desktop or
-Studio connection settings. Set strong random tokens in any shared environment
-and terminate TLS at a trusted reverse proxy.
+The API listens on `http://127.0.0.1:8787`. In dev mode, with no
+`SOMER_TOKENS`, the server makes a new user token and agent token each time it
+starts and logs them: use the user token in local Desktop or Studio connection
+settings, and the agent token as `SOMER_AGENT_TOKEN` for `somer-agent`. Set
+`SOMER_TOKENS` to strong random tokens in any shared environment, and terminate
+TLS at a trusted reverse proxy.
+
+Browsers may call the API only from the origins in `SOMER_CORS_ORIGINS`
+(comma-separated, for example `https://studio.biolang.dev`); with none set,
+pages from other sites cannot call it at all. A listed origin may also call a
+server on this machine or network from a public HTTPS page (Chromium's Private
+Network Access). Programs other than browsers, such as the desktop app, are
+not affected.
 
 Integrated execution defaults to BioLang only. Enable the shell executor and
 set a process limit explicitly on trusted execution hosts:

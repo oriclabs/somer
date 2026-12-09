@@ -36,7 +36,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let server = env::var("SOMER_SERVER").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
-    let token = env::var("SOMER_AGENT_TOKEN").unwrap_or_else(|_| "dev-agent".to_string());
+    let token = env::var("SOMER_AGENT_TOKEN").context(
+        "SOMER_AGENT_TOKEN is required: an agent token from SOMER_TOKENS, or the one the server \
+         prints when started with SOMER_DEV_MODE=true",
+    )?;
     let worker_id = env::var("SOMER_WORKER_ID").unwrap_or_else(|_| hostname());
     let biolang = env::var_os("SOMER_BIOLANG_BIN")
         .map(PathBuf::from)

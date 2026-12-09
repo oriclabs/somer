@@ -15,7 +15,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     extract::{Path as AxumPath, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -39,7 +39,12 @@ use tokio::{
     sync::{Mutex, Notify, RwLock, Semaphore, oneshot},
 };
 use tokio_util::io::ReaderStream;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    cors::{
+        AllowHeaders, AllowMethods, AllowOrigin, AllowPrivateNetwork, CorsLayer, ExposeHeaders,
+    },
+    trace::TraceLayer,
+};
 use uuid::Uuid;
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -64,6 +69,10 @@ pub struct AppConfig {
     pub cleanup_interval: Duration,
     pub shutdown_timeout: Duration,
     pub allow_unsafe_integrated_shell: bool,
+    /// Web origins (`https://studio.biolang.dev`) whose pages may call the
+    /// API from a browser. Empty: none, and browsers refuse cross-origin
+    /// calls; programs other than browsers are not affected.
+    pub cors_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +172,7 @@ pub async fn build_app(config: AppConfig) -> anyhow::Result<Router> {
 }
 
 pub async fn build_app_with_handle(config: AppConfig) -> anyhow::Result<(Router, AppHandle)> {
+    let cors = cors_layer(&config.cors_origins)?;
     fs::create_dir_all(config.data_dir.join("jobs")).await?;
     let jobs = load_jobs(&config.data_dir).await?;
     let event_notifiers = jobs
@@ -241,10 +251,41 @@ pub async fn build_app_with_handle(config: AppConfig) -> anyhow::Result<(Router,
             "/v1/agent/jobs/{id}/inputs/{*name}",
             get(download_agent_input),
         )
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
     Ok((app, AppHandle(state)))
+}
+
+/// CORS for the origins in `SOMER_CORS_ORIGINS`, and no other: a page from
+/// any other site cannot call the API from a browser, which would otherwise
+/// let any site the user visits submit jobs to a server on their machine.
+/// A listed origin may send any method and header (Authorization included),
+/// and, for Chromium's Private Network Access, call a server on this
+/// machine or network from a public HTTPS page.
+fn cors_layer(origins: &[String]) -> anyhow::Result<CorsLayer> {
+    let origins = origins
+        .iter()
+        .map(|origin| {
+            let origin = origin.trim().trim_end_matches('/');
+            anyhow::ensure!(
+                origin != "*" && (origin.starts_with("https://") || origin.starts_with("http://")),
+                "SOMER_CORS_ORIGINS takes origins such as https://studio.biolang.dev, not {origin:?}"
+            );
+            HeaderValue::from_str(origin)
+                .with_context(|| format!("{origin:?} is not a valid origin"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let listed = origins.clone();
+    Ok(CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods(AllowMethods::mirror_request())
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers(ExposeHeaders::any())
+        .allow_private_network(AllowPrivateNetwork::predicate(move |origin, _| {
+            listed.contains(origin)
+        }))
+        .max_age(Duration::from_secs(600)))
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -968,7 +1009,10 @@ async fn download_artifact(
         .await
         .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
     let size = file.metadata().await.map_err(ApiError::internal)?.len();
-    let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()) {
+    let range = match headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
         Some(value) => match byte_range(value, size) {
             ByteRange::Satisfiable(start, end) => Some((start, end)),
             ByteRange::Unsatisfiable => {
@@ -2929,6 +2973,7 @@ mod tests {
             cleanup_interval: Duration::from_secs(3_600),
             shutdown_timeout: Duration::from_secs(5),
             allow_unsafe_integrated_shell: false,
+            cors_origins: Vec::new(),
         })
         .await
         .expect("app");
@@ -2948,6 +2993,7 @@ mod tests {
             cleanup_interval: Duration::from_secs(3_600),
             shutdown_timeout: Duration::from_secs(5),
             allow_unsafe_integrated_shell: true,
+            cors_origins: Vec::new(),
         })
         .await
         .expect("app");
@@ -3853,10 +3899,18 @@ mod tests {
             ))
             .await
             .expect("submit");
-        let id = json_body(submitted).await["id"].as_str().unwrap().to_string();
+        let id = json_body(submitted).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let lease = app
             .clone()
-            .oneshot(request("POST", "/v1/agent/jobs:lease", Some("worker"), None))
+            .oneshot(request(
+                "POST",
+                "/v1/agent/jobs:lease",
+                Some("worker"),
+                None,
+            ))
             .await
             .expect("lease");
         assert_eq!(lease.status(), StatusCode::OK);
@@ -3928,7 +3982,117 @@ mod tests {
             .await
             .expect("junk");
         assert_eq!(junk.status(), StatusCode::OK);
-        assert_eq!(to_bytes(junk.into_body(), 1024).await.unwrap(), "<svg></svg>");
+        assert_eq!(
+            to_bytes(junk.into_body(), 1024).await.unwrap(),
+            "<svg></svg>"
+        );
+    }
+
+    fn preflight(origin: &str) -> Request<Body> {
+        Request::builder()
+            .method("OPTIONS")
+            .uri("/v1/jobs")
+            .header(header::ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(
+                header::ACCESS_CONTROL_REQUEST_HEADERS,
+                "authorization,content-type",
+            )
+            // Chromium, for an HTTPS page calling a server on this machine.
+            .header("access-control-request-private-network", "true")
+            .body(Body::empty())
+            .expect("preflight")
+    }
+
+    /// With CORS open to every origin, any page in the user's browser could
+    /// submit jobs to a server on their machine (and read the answers), for
+    /// a token it can guess or one the page was given.
+    #[tokio::test]
+    async fn pages_from_other_sites_cannot_call_the_api() {
+        let (app, _data) = app().await;
+        let response = app
+            .clone()
+            .oneshot(preflight("https://evil.example"))
+            .await
+            .expect("preflight");
+        assert!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-private-network")
+                .is_none()
+        );
+
+        let mut listed = request("GET", "/v1/jobs", Some("alice"), None);
+        listed.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        let response = app.oneshot(listed).await.expect("jobs");
+        assert!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_origin_can_call_the_api_from_a_browser() {
+        let data = TempDir::new().expect("data");
+        let app = build_app(AppConfig {
+            data_dir: data.path().to_path_buf(),
+            biolang_bin: "bl".into(),
+            tokens: "alice=user:alice:Alice".to_string(),
+            execution_mode: ExecutionMode::Agent,
+            allowed_executors: vec!["biolang".to_string()],
+            max_concurrent_jobs: 1,
+            default_job_ttl: None,
+            cleanup_interval: Duration::from_secs(3_600),
+            shutdown_timeout: Duration::from_secs(5),
+            allow_unsafe_integrated_shell: false,
+            cors_origins: vec!["https://studio.biolang.dev".to_string()],
+        })
+        .await
+        .expect("app");
+
+        let response = app
+            .clone()
+            .oneshot(preflight("https://studio.biolang.dev"))
+            .await
+            .expect("preflight");
+        let headers = response.headers();
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://studio.biolang.dev"
+        );
+        assert_eq!(headers["access-control-allow-private-network"], "true");
+        let allowed = headers[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap();
+        assert!(allowed.contains("authorization"), "{allowed}");
+
+        let response = app
+            .oneshot(preflight("https://evil.example"))
+            .await
+            .expect("preflight");
+        assert!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-private-network")
+                .is_none()
+        );
     }
 
     #[test]
@@ -3974,6 +4138,7 @@ mod tests {
             cleanup_interval: Duration::from_secs(3_600),
             shutdown_timeout: Duration::from_secs(5),
             allow_unsafe_integrated_shell: false,
+            cors_origins: Vec::new(),
         })
         .await
         .expect("app");

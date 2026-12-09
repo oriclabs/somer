@@ -25,7 +25,16 @@ async fn main() -> anyhow::Result<()> {
     let tokens = match env::var("SOMER_TOKENS") {
         Ok(tokens) => tokens,
         Err(_) if env::var("SOMER_DEV_MODE").as_deref() == Ok("true") => {
-            "dev-user=user:developer:Developer;dev-agent=agent:local-agent:Local Agent".to_string()
+            // New random tokens on every start. Fixed ones, as these once
+            // were, work for anything that has read this file: a page that
+            // reaches the server by DNS rebinding, another user's process.
+            let user = format!("dev-user-{}", uuid::Uuid::new_v4().simple());
+            let agent = format!("dev-agent-{}", uuid::Uuid::new_v4().simple());
+            info!("SOMER_DEV_MODE: this run's user token is {user}");
+            info!(
+                "SOMER_DEV_MODE: this run's agent token is {agent} (SOMER_AGENT_TOKEN for somer-agent)"
+            );
+            format!("{user}=user:developer:Developer;{agent}=agent:local-agent:Local Agent")
         }
         Err(_) => anyhow::bail!("SOMER_TOKENS is required unless SOMER_DEV_MODE=true"),
     };
@@ -76,6 +85,13 @@ async fn main() -> anyhow::Result<()> {
         ),
         allow_unsafe_integrated_shell: env::var("SOMER_ALLOW_UNSAFE_INTEGRATED_SHELL").as_deref()
             == Ok("true"),
+        cors_origins: env::var("SOMER_CORS_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_string)
+            .collect(),
     };
     let (app, handle) = build_app_with_handle(config).await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
