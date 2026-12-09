@@ -481,13 +481,7 @@ async fn upload_artifacts(
             {
                 continue;
             }
-            let mut url = Url::parse(&format!("{server}/v1/worker/jobs/{id}/artifacts/"))?;
-            url.path_segments_mut()
-                .map_err(|_| anyhow::anyhow!("SOMER server URL cannot contain an opaque path"))?
-                .extend(relative.components().filter_map(|component| match component {
-                    Component::Normal(value) => value.to_str(),
-                    _ => None,
-                }));
+            let url = job_file_url(server, id, "artifacts", &relative)?;
             let file = fs::File::open(entry.path()).await?;
             client
                 .put(url)
@@ -597,20 +591,7 @@ async fn download_inputs(
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).await?;
         }
-        let mut url = Url::parse(&format!(
-            "{server}/v1/worker/jobs/{}/inputs/",
-            leased.job.id
-        ))?;
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("SOMER server URL cannot contain an opaque path"))?
-            .extend(
-                relative
-                    .components()
-                    .filter_map(|component| match component {
-                        Component::Normal(value) => value.to_str(),
-                        _ => None,
-                    }),
-            );
+        let url = job_file_url(server, leased.job.id, "inputs", &relative)?;
         let response = client
             .get(url)
             .bearer_auth(token)
@@ -759,8 +740,66 @@ fn configured_owner_ids() -> Vec<String> {
     owners
 }
 
+/// The address of one of a job's files on the server, where `kind` is
+/// `inputs` or `artifacts`. Each part of `relative` is its own path segment,
+/// encoded as needed.
+fn job_file_url(
+    server: &str,
+    id: impl std::fmt::Display,
+    kind: &str,
+    relative: &Path,
+) -> anyhow::Result<Url> {
+    let mut url = Url::parse(server.trim_end_matches('/'))?;
+    let id = id.to_string();
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("SOMER server URL cannot contain an opaque path"))?
+        // A bare host's path is "/", one empty segment; without this the
+        // file would follow a doubled slash, which the server refuses.
+        .pop_if_empty()
+        .extend(["v1", "worker", "jobs", id.as_str(), kind])
+        .extend(relative.components().filter_map(|component| match component {
+            Component::Normal(value) => value.to_str(),
+            _ => None,
+        }));
+    Ok(url)
+}
+
 fn hostname() -> String {
     env::var("COMPUTERNAME")
         .or_else(|_| env::var("HOSTNAME"))
         .unwrap_or_else(|_| "somer-worker".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_urls_have_one_slash_between_segments() {
+        let id = "6f1c2b9e-0000-4000-8000-000000000001";
+        let url = job_file_url(
+            "http://127.0.0.1:8787",
+            id,
+            "artifacts",
+            Path::new("reports/summary file.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "http://127.0.0.1:8787/v1/worker/jobs/{id}/artifacts/reports/summary%20file.txt"
+            )
+        );
+        let url = job_file_url(
+            "https://lab.example/somer/",
+            id,
+            "inputs",
+            Path::new("gc.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!("https://lab.example/somer/v1/worker/jobs/{id}/inputs/gc.txt")
+        );
+    }
 }
