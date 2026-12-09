@@ -7,31 +7,54 @@ servers:
   - url: http://127.0.0.1:8787
 security:
   - bearerAuth: []
+tags:
+  - name: Service
+    description: Whether the server is up, what it supports, and who the token belongs to.
+  - name: Jobs
+    description: Submit jobs, follow them, cancel and retry them.
+  - name: Results
+    description: Typed results a BioLang job returned, a page at a time.
+  - name: Inputs
+    description: Upload large input files before a job runs.
+  - name: Artifacts
+    description: Files a job wrote.
+  - name: Agents
+    description: Used by somer-agent, with an agent token. Clients do not call these.
 paths:
   /healthz:
     get:
+      summary: Whether the server is up
+      tags: [Service]
       security: []
       responses:
         "200":
           description: Health, queue depth, running jobs, mode, version, and uptime
   /v1/service-info:
     get:
+      summary: What the server is and what it supports
+      tags: [Service]
       security: []
       responses:
         "200":
           description: Service metadata and capabilities
   /v1/me:
     get:
+      summary: Who the token belongs to
+      tags: [Service]
       responses:
         "200":
           description: Identity derived from the bearer token
   /v1/resource-profiles:
     get:
+      summary: The resource profiles a job can ask for
+      tags: [Service]
       responses:
         "200":
           description: Available execution resource profiles
   /v1/jobs:
     get:
+      summary: List your jobs
+      tags: [Jobs]
       parameters:
         - in: query
           name: status
@@ -52,6 +75,8 @@ paths:
         "200":
           description: Jobs owned by the authenticated user
     post:
+      summary: Submit a job
+      tags: [Jobs]
       requestBody:
         required: true
         content:
@@ -65,6 +90,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     get:
+      summary: Read a job
+      tags: [Jobs]
       responses:
         "200":
           description: Job state, stdout, and stderr
@@ -74,6 +101,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     get:
+      summary: Follow a job's events as they happen
+      tags: [Jobs]
       parameters:
         - in: header
           name: Last-Event-ID
@@ -126,6 +155,8 @@ paths:
         schema:
           type: boolean
     get:
+      summary: Read a page of a table result
+      tags: [Results]
       responses:
         "200":
           description: Bounded server-side page of a tabular structured result
@@ -133,6 +164,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
+      summary: Cancel a job
+      tags: [Jobs]
       responses:
         "200":
           description: Cancellation requested, cancelled, or already-terminal job
@@ -140,6 +173,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
+      summary: Run a job again, as a new linked job
+      tags: [Jobs]
       responses:
         "202":
           description: A linked retry attempt
@@ -153,6 +188,8 @@ paths:
           type: string
         description: Safe relative path declared in inputFiles.
     put:
+      summary: Upload part of an input file
+      tags: [Inputs]
       parameters:
         - in: header
           name: Content-Range
@@ -171,6 +208,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
+      summary: Finish uploading inputs, and queue the job
+      tags: [Inputs]
       responses:
         "200":
           description: All declared inputs passed size and checksum validation; job queued
@@ -178,6 +217,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     get:
+      summary: List the files a job wrote
+      tags: [Artifacts]
       responses:
         "200":
           description: Files produced by the job, including media type and checksums where available
@@ -190,6 +231,8 @@ paths:
         schema:
           type: string
     get:
+      summary: Download a file a job wrote, whole or in part
+      tags: [Artifacts]
       parameters:
         - in: header
           name: Range
@@ -205,6 +248,8 @@ paths:
             application/octet-stream: {}
   /v1/agent/register:
     post:
+      summary: Tell the server what this agent can run
+      tags: [Agents]
       requestBody:
         required: true
         content:
@@ -216,6 +261,8 @@ paths:
           description: Agent capabilities registered
   /v1/agent/jobs:lease:
     post:
+      summary: Take the next job this agent can run
+      tags: [Agents]
       responses:
         "200":
           description: Oldest queued job supported by the registered agent
@@ -225,6 +272,14 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
+      summary: Report that the job is still running, and learn whether it was cancelled
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentHeartbeat"
       responses:
         "200":
           description: Lease heartbeat recorded and durable cancellation state returned
@@ -236,6 +291,36 @@ paths:
                 properties:
                   cancelRequested:
                     type: boolean
+  /v1/agent/jobs/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      summary: Send output or a result from the job
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentEvent"
+      responses:
+        "204":
+          description: Output or a result from the job, recorded for its owner
+  /v1/agent/jobs/{id}/finish:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      summary: Report how the job ended
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentFinish"
+      responses:
+        "200":
+          description: The job, now finished
   /v1/agent/jobs/{id}/inputs/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -245,6 +330,8 @@ paths:
         schema:
           type: string
     get:
+      summary: Download one of the job's input files
+      tags: [Agents]
       responses:
         "200":
           description: Streaming staged input for the worker holding the lease
@@ -259,6 +346,8 @@ paths:
         schema:
           type: string
     put:
+      summary: Upload a file the job wrote
+      tags: [Agents]
       requestBody:
         required: true
         content:
@@ -462,3 +551,42 @@ components:
               description: User IDs this agent is allowed to execute for. Empty means unrestricted.
               items:
                 type: string
+    AgentHeartbeat:
+      type: object
+      properties:
+        workerId:
+          type: string
+          description: The worker holding the lease. Defaults to the agent's own identity.
+    AgentEvent:
+      type: object
+      required: [kind, data]
+      properties:
+        kind:
+          type: string
+          description: "output for a line of output, result for a biolang.events/v1 result."
+        stream:
+          type: string
+          enum: [stdout, stderr]
+          description: Which stream an output event came from.
+        data:
+          type: string
+    AgentFinish:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/JobStatus"
+          description: succeeded, failed or cancelled.
+        exitCode:
+          type: integer
+    Error:
+      type: object
+      required: [error, message]
+      description: The body of every error response.
+      properties:
+        error:
+          type: string
+          description: A stable code, such as invalid_job or unsupported_executor.
+        message:
+          type: string
+          description: What went wrong, for a person to read.

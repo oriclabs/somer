@@ -1,0 +1,45 @@
+<!--
+title: Security
+description: How SOMER decides who may do what, which web pages may call it, and what it leaves to the operating system.
+-->
+<h1>Security</h1>
+<p class="lead">SOMER runs code that people send it. This page says what it checks, and what it leaves to you and the machine it runs on.</p>
+
+<h2 id="tokens">Tokens and ownership</h2>
+<ul>
+  <li>Every request needs a token, except <code>/healthz</code> and <code>/v1/service-info</code>. A missing or unknown token gets <code>401</code>.</li>
+  <li>A token belongs to a user or an agent, and the server decides which from its own list. A request cannot name the user it acts for.</li>
+  <li>A user sees only their own jobs. Another user's job answers <code>404</code>, as if it did not exist, so its id gives nothing away.</li>
+  <li>User tokens cannot take jobs to run, and agent tokens cannot submit or read them (<code>403</code>). An agent can touch only the job it holds.</li>
+  <li>In development mode the tokens are new and random on every start. A fixed, well-known token would let anything that can reach the server use it.</li>
+</ul>
+<p>Treat tokens like passwords: anyone holding a user token can run code as the account that runs the jobs.</p>
+
+<h2 id="browsers">Web pages</h2>
+<p>Any page open in your browser can try to call a server on your computer. Browsers let it read the answer only if the server agrees, and SOMER agrees only for the sites in <code>SOMER_CORS_ORIGINS</code>. With none listed, which is the default, no web page can use it; Desktop and other programs are not affected.</p>
+<p>List only sites you trust with your jobs, such as <code>https://studio.biolang.dev</code>. A listed site may also call SOMER on your computer or network from a public page (Chrome's Private Network Access).</p>
+
+<h2 id="network">On a network</h2>
+<ul>
+  <li>SOMER listens on <code>127.0.0.1</code> unless told otherwise, so other machines cannot reach it.</li>
+  <li>It does not do HTTPS itself. On a network, put it behind a reverse proxy that does, so tokens and data are not sent in the clear.</li>
+</ul>
+
+<h2 id="files">Files</h2>
+<ul>
+  <li>Paths in a job (its entry point, source files, inputs and the files it writes) must be relative and stay inside the job's own folder; <code>..</code> and absolute paths are refused.</li>
+  <li>When SOMER collects the files a job wrote, it does not follow links, so a job cannot hand back a file from elsewhere on the machine by linking to it.</li>
+  <li>Downloads name the file with the encoding browsers expect, so an unusual file name cannot change the response.</li>
+  <li>Each user's jobs run in a separate folder.</li>
+</ul>
+
+<h2 id="shell">What SOMER does not protect against</h2>
+<p>SOMER is not a sandbox. A job runs as the account that runs the server or the agent, and can read and write whatever that account can. A BioLang script can read files and call programs; a shell job can do anything.</p>
+<ul>
+  <li>Give user tokens only to people you would let use that account.</li>
+  <li>Run the server and each agent under an account of their own, with access to only what jobs need.</li>
+  <li>To run jobs from people you do not fully trust, run agents in containers or virtual machines, one per person or group, with <code>SOMER_OWNER_IDS</code> to keep each agent to its own users.</li>
+  <li>Enable shell jobs only under those conditions. See <a href="run.html#shell">Shell jobs</a>.</li>
+  <li>SOMER does not limit a job's CPU, memory, network or disk use. Set those limits in the operating system, the container or the scheduler.</li>
+</ul>
+<p>A job's process gets a cleared environment, described under <a href="configuration.html#job-environment">What a job sees</a>, so the server's own settings, tokens included, are not passed to it.</p>

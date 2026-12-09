@@ -1,0 +1,53 @@
+<!--
+title: API
+description: The SOMER HTTP API that BioLang Studio, Desktop and somer-agent use, with worked examples and a reference generated from the OpenAPI file.
+-->
+<h1>API</h1>
+<p class="lead">Studio, Desktop and <code>somer-agent</code> all use the same HTTP API, and so can your own code. The reference below is generated from <a href="openapi/somer-v1.yaml">the OpenAPI file</a> (version {{version}}), the contract the server is built against.</p>
+
+<h2 id="basics">Basics</h2>
+<ul>
+  <li><strong>Address.</strong> The API is served by your own SOMER server, such as <code>http://127.0.0.1:8787</code>. Paths start with <code>/v1/</code>, and <code>{id}</code> in a path is a job's id, which you get back when you submit it.</li>
+  <li><strong>Tokens.</strong> Send <code>Authorization: Bearer &lt;token&gt;</code> with every request. Jobs belong to the user the token belongs to; requests never name a user.</li>
+  <li><strong>JSON.</strong> Bodies are JSON with camelCase field names, except uploads and downloads, which are the file's bytes.</li>
+  <li><strong>Errors.</strong> An error has a status code and a body such as <code>{"error": "invalid_job", "message": "Job name is required"}</code>. <code>error</code> is stable enough to test for; <code>message</code> is for people. A missing or unknown token is <code>401</code>, the wrong kind of token <code>403</code>, and another user's job <code>404</code>.</li>
+  <li><strong>Events.</strong> <code>GET /v1/jobs/{id}/events</code> is a server-sent event stream. Each event's <code>id</code> is its sequence number, its <code>event</code> is <code>status</code>, <code>output</code> or <code>result</code>, and its <code>data</code> is the event as JSON. The stream ends when the job finishes. To resume, send the last id you saw as <code>Last-Event-ID</code> (browsers' <code>EventSource</code> does this itself) or as <code>?afterSequence=</code>.</li>
+  <li><strong>Downloads.</strong> Artifact downloads take a <code>Range</code> header, such as <code>bytes=0-1023</code> or <code>bytes=-1024</code> for the last kilobyte. A range past the end of the file is <code>416</code>.</li>
+</ul>
+
+<h2 id="examples">Examples</h2>
+<p>These run a small BioLang job from a shell with <code>curl</code> and <code>jq</code>, against a server started as in <a href="index.html#try-it">Try it</a>. They are run against a real server whenever this site is checked. First, say where the server is and which token to use:</p>
+<pre><code>export SOMER=http://127.0.0.1:8787
+export TOKEN=dev-user-3f2c…   # the user token the server printed</code></pre>
+
+<h3 id="example-me">Check the token</h3>
+<pre class="example" data-expect="&quot;roles&quot;:[&quot;user&quot;]"><code>curl -s $SOMER/v1/me -H "Authorization: Bearer $TOKEN"</code></pre>
+
+<h3 id="example-submit">Submit a job</h3>
+<p>A BioLang job is a name, an entry point ending in <code>.bl</code>, and its source. The answer is the new job; keep its id.</p>
+<pre class="example"><code>JOB=$(curl -s $SOMER/v1/jobs \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "GC content", "entrypoint": "gc.bl",
+       "source": "let s = dna\"ATGCGC\"\nprint(gc_content(s))\nwrite_text(\"gc.txt\", str(gc_content(s)))"}' \
+  | jq -r .id)
+echo $JOB</code></pre>
+
+<h3 id="example-follow">Follow it</h3>
+<p>The stream sends what has happened so far, then each new event, and ends when the job does.</p>
+<pre class="example" data-expect="0.6666666666666666"><code>curl -sN $SOMER/v1/jobs/$JOB/events -H "Authorization: Bearer $TOKEN"</code></pre>
+
+<h3 id="example-job">Read the job</h3>
+<pre class="example" data-expect="&quot;succeeded&quot;"><code>curl -s $SOMER/v1/jobs/$JOB -H "Authorization: Bearer $TOKEN" | jq '{status, exitCode, stdout}'</code></pre>
+
+<h3 id="example-files">List and download its files</h3>
+<pre class="example" data-expect="&quot;gc.txt&quot;"><code>curl -s $SOMER/v1/jobs/$JOB/artifacts -H "Authorization: Bearer $TOKEN" | jq '.artifacts[] | {name, size, sha256}'</code></pre>
+<pre class="example" data-expect="0.6666666666666666"><code>curl -s $SOMER/v1/jobs/$JOB/artifacts/gc.txt -H "Authorization: Bearer $TOKEN"</code></pre>
+
+<h3 id="example-error">A request the server refuses</h3>
+<pre class="example" data-expect="&quot;error&quot;:&quot;invalid_job&quot;"><code>curl -s $SOMER/v1/jobs \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "", "entrypoint": "empty.bl", "source": "1"}'</code></pre>
+
+<!-- reference -->

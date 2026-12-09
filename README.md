@@ -1,11 +1,16 @@
 # SOMER
 
-SOMER is the Scalable Omics Management and Execution Runtime. It is a separate
-service from BioLang: BioLang is one executor, while SOMER owns authenticated
-jobs, resource selection, durable state, logs, cancellation, and artifacts.
-The single-node service also supports resumable input staging, dependencies,
-priority and tags, linked retries, retention cleanup, and graceful executor
-draining.
+SOMER runs BioLang jobs for BioLang Studio and Desktop, on your own computer or
+on a lab server, and keeps their output, results and files after the window
+that started them has closed. You run it yourself; documentation is at
+[somer.biolang.dev](https://somer.biolang.dev), built from [`site/`](site/).
+
+The name stands for Scalable Omics Management and Execution Runtime. SOMER is a
+separate program from BioLang: BioLang is one executor (shell commands are
+another), while SOMER owns authenticated jobs, resource selection, durable
+state, logs, cancellation and artifacts. The single-node service also supports
+resumable input staging, dependencies, priority and tags, linked retries,
+retention cleanup, and graceful executor draining.
 
 ## Components
 

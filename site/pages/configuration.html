@@ -1,0 +1,45 @@
+<!--
+title: Configuration
+description: Every environment variable that somer-server and somer-agent read, with its default.
+-->
+<h1>Configuration</h1>
+<p class="lead">Both programs are set up with environment variables, read once when they start. Change one, then restart the program.</p>
+
+<h2 id="server">somer-server</h2>
+<div class="scroll"><table class="settings">
+<thead><tr><th>Variable</th><th>Default</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>SOMER_BIND</code></td><td><code>127.0.0.1:8787</code></td><td>The address and port to listen on. The default is reachable only from this computer.</td></tr>
+<tr><td><code>SOMER_TOKENS</code></td><td>none</td><td>The tokens the server accepts: <code>token=role:id:Name</code>, separated by <code>;</code>, where the role is <code>user</code> or <code>agent</code>. Required unless <code>SOMER_DEV_MODE</code> is set. See <a href="run.html#tokens">Tokens</a>.</td></tr>
+<tr><td><code>SOMER_DEV_MODE</code></td><td>off</td><td><code>true</code>: when <code>SOMER_TOKENS</code> is not set, make a new user token and agent token on each start and print them.</td></tr>
+<tr><td><code>SOMER_CORS_ORIGINS</code></td><td>none</td><td>Web origins whose pages may call the server from a browser, separated by commas, such as <code>https://studio.biolang.dev</code>. With none, browsers refuse every other site. <code>*</code> is refused. See <a href="security.html#browsers">Security</a>.</td></tr>
+<tr><td><code>SOMER_EXECUTION_MODE</code></td><td><code>integrated</code></td><td><code>integrated</code>: the server runs jobs itself. <code>agent</code>: it hands them to <code>somer-agent</code>.</td></tr>
+<tr><td><code>SOMER_EXECUTORS</code></td><td><code>biolang</code></td><td>The kinds of job the server accepts, separated by commas: <code>biolang</code>, <code>shell</code>. Other names are ignored.</td></tr>
+<tr><td><code>SOMER_ALLOW_UNSAFE_INTEGRATED_SHELL</code></td><td>off</td><td><code>true</code>: let the server run shell jobs itself, as its own account. Without it, shell jobs need an agent. See <a href="run.html#shell">Shell jobs</a>.</td></tr>
+<tr><td><code>SOMER_BIOLANG_BIN</code></td><td><code>bl</code></td><td>The BioLang command the server runs jobs with.</td></tr>
+<tr><td><code>SOMER_DATA_DIR</code></td><td><code>data</code></td><td>Where jobs, their output, inputs and files are kept. A relative path is taken from the directory the server starts in.</td></tr>
+<tr><td><code>SOMER_MAX_CONCURRENT_JOBS</code></td><td>the number of CPU threads</td><td>How many jobs the server runs at once, when it runs them itself.</td></tr>
+<tr><td><code>SOMER_JOB_TTL_DAYS</code></td><td><code>30</code></td><td>Days a finished job and its files are kept. A job's own <code>retentionDays</code> takes precedence.</td></tr>
+<tr><td><code>SOMER_CLEANUP_INTERVAL_SECONDS</code></td><td><code>3600</code></td><td>How often the server looks for expired jobs to delete.</td></tr>
+<tr><td><code>SOMER_SHUTDOWN_TIMEOUT_SECONDS</code></td><td><code>300</code></td><td>How long the server waits for running jobs to finish when asked to stop.</td></tr>
+<tr><td><code>RUST_LOG</code></td><td><code>somer_server=info</code></td><td>How much the server logs, such as <code>somer_server=debug</code>.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="agent">somer-agent</h2>
+<div class="scroll"><table class="settings">
+<thead><tr><th>Variable</th><th>Default</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>SOMER_SERVER</code></td><td><code>http://127.0.0.1:8787</code></td><td>The server to take jobs from.</td></tr>
+<tr><td><code>SOMER_AGENT_TOKEN</code></td><td>none</td><td>Required. An <code>agent</code> token from the server's <code>SOMER_TOKENS</code>, or the agent token a development-mode server prints.</td></tr>
+<tr><td><code>SOMER_WORKER_ID</code></td><td>the computer's name</td><td>The name this agent reports to the server.</td></tr>
+<tr><td><code>SOMER_BIOLANG_BIN</code></td><td><code>bl</code></td><td>The BioLang command the agent runs jobs with.</td></tr>
+<tr><td><code>SOMER_EXECUTORS</code></td><td><code>biolang</code></td><td>The kinds of job this agent runs, separated by commas: <code>biolang</code>, <code>shell</code>.</td></tr>
+<tr><td><code>SOMER_OWNER_IDS</code></td><td>anyone</td><td>Run only jobs belonging to these user ids, separated by commas.</td></tr>
+<tr><td><code>SOMER_WORK_ROOT</code></td><td>a <code>somer-agent</code> folder in the system's temporary directory</td><td>Where the agent unpacks each job while it runs. Each job's copy is deleted when it finishes.</td></tr>
+<tr><td><code>RUST_LOG</code></td><td><code>somer_agent=info</code></td><td>How much the agent logs.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="job-environment">What a job sees</h2>
+<p>A job does not inherit the environment of the program that runs it, so tokens and other settings above do not leak into it. It gets <code>PATH</code>, <code>HOME</code>, <code>USERPROFILE</code>, <code>SYSTEMROOT</code>, <code>TMP</code> and <code>TEMP</code> from that program, the <code>environment</code> the job was submitted with, and, for BioLang jobs, <code>BIOLANG_RESULT_DIR</code>.</p>

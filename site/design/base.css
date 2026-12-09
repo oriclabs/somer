@@ -1,0 +1,67 @@
+/* Shared by every BioLang site, beside the generated tokens.css: the
+ * typefaces, and the sequence strip. Paths are relative to this file. */
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("fonts/atkinson-hyperlegible-next.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  src: url("fonts/atkinson-hyperlegible-mono.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Drawn so that I, l and 1, and O and 0, cannot be mistaken for each
+   * other: the characters a sequence or a sample ID is made of. */
+  --bl-font-text: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bl-font-code: "Atkinson Hyperlegible Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --bl-radius: 4px;
+
+  /* One spacing scale, so the gaps between rows and between sections are the
+   * same on every site instead of each page choosing its own. */
+  --bl-space-1: 4px;
+  --bl-space-2: 8px;
+  --bl-space-3: 12px;
+  --bl-space-4: 16px;
+  --bl-space-5: 24px;
+  --bl-space-6: 32px;
+  --bl-space-7: 48px;
+  --bl-space-8: 64px;
+  --bl-gap-row: var(--bl-space-2);      /* between items in a list: cards, cells, table-like rows */
+  --bl-gap-block: var(--bl-space-5);    /* between blocks inside a section */
+  --bl-gap-section: var(--bl-space-7);  /* between sections of a page */
+  --bl-radius-panel: 6px;
+}
+
+/* The sequence strip: one tick per base, in the four trace colours. An empty
+ * <div class="bl-read" aria-hidden="true"></div> is filled by read.js. */
+.bl-read { display: flex; height: 8px; overflow: hidden; }
+.bl-read i { flex: 1 0 0; }
+.bl-read .A { background: var(--bl-green); }
+.bl-read .C { background: var(--bl-blue); }
+.bl-read .G { background: var(--bl-amber); }
+.bl-read .T { background: var(--bl-red); }
+
+:focus-visible { outline: 2px solid var(--bl-accent); outline-offset: 2px; }
+
+/* Icons from design/icons.svg. They take the size and colour of the text
+ * they sit in; stroke attributes are set here because a sprite's own do not
+ * reach a symbol used from another file. */
+.bl-icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  vertical-align: -0.2em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
