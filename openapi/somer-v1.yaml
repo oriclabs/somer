@@ -29,6 +29,10 @@ paths:
       responses:
         "200":
           description: Health, queue depth, running jobs, mode, version, and uptime
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
   /v1/service-info:
     get:
       summary: What the server is and what it supports
@@ -37,6 +41,10 @@ paths:
       responses:
         "200":
           description: Service metadata and capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceInfo"
   /v1/me:
     get:
       summary: Who the token belongs to
@@ -44,6 +52,10 @@ paths:
       responses:
         "200":
           description: Identity derived from the bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserInfo"
   /v1/resource-profiles:
     get:
       summary: The resource profiles a job can ask for
@@ -51,6 +63,12 @@ paths:
       responses:
         "200":
           description: Available execution resource profiles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ResourceProfile"
   /v1/jobs:
     get:
       summary: List your jobs
@@ -74,6 +92,10 @@ paths:
       responses:
         "200":
           description: Jobs owned by the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobList"
     post:
       summary: Submit a job
       tags: [Jobs]
@@ -86,6 +108,10 @@ paths:
       responses:
         "202":
           description: Job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
   /v1/jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -95,6 +121,10 @@ paths:
       responses:
         "200":
           description: Job state, stdout, and stderr
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
         "404":
           description: Missing job or job owned by another user
   /v1/jobs/{id}/events:
@@ -160,6 +190,10 @@ paths:
       responses:
         "200":
           description: Bounded server-side page of a tabular structured result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResultPage"
   /v1/jobs/{id}/cancel:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -169,6 +203,10 @@ paths:
       responses:
         "200":
           description: Cancellation requested, cancelled, or already-terminal job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
   /v1/jobs/{id}/retry:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -178,6 +216,10 @@ paths:
       responses:
         "202":
           description: A linked retry attempt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
   /v1/jobs/{id}/inputs/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -204,6 +246,10 @@ paths:
       responses:
         "200":
           description: Current resumable upload offset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputUpload"
   /v1/jobs/{id}/inputs:complete:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -213,6 +259,10 @@ paths:
       responses:
         "200":
           description: All declared inputs passed size and checksum validation; job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
   /v1/jobs/{id}/artifacts:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -222,6 +272,10 @@ paths:
       responses:
         "200":
           description: Files produced by the job, including media type and checksums where available
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactList"
   /v1/jobs/{id}/artifacts/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -266,6 +320,10 @@ paths:
       responses:
         "200":
           description: Oldest queued job supported by the registered agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentLease"
         "204":
           description: No compatible job is queued
   /v1/agent/jobs/{id}/heartbeat:
@@ -321,6 +379,10 @@ paths:
       responses:
         "200":
           description: The job, now finished
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
   /v1/agent/jobs/{id}/inputs/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -427,11 +489,7 @@ components:
         runtimeVersion:
           type: string
         resources:
-          type: object
-          properties:
-            profile:
-              type: string
-              default: standard
+          $ref: "#/components/schemas/ResourceRequest"
     SourceFile:
       type: object
       required: [path, content]
@@ -451,7 +509,7 @@ components:
           format: int64
           minimum: 0
         sha256:
-          type: string
+          type: [string, "null"]
           pattern: "^[A-Fa-f0-9]{64}$"
     RetryPolicy:
       type: object
@@ -469,7 +527,8 @@ components:
     StructuredResult:
       type: object
       required: [kind]
-      description: Versioned BioLang result payload such as a scalar, record, table, matrix, or SVG plot.
+      description: Versioned BioLang result payload such as a scalar, record, table, matrix, or SVG plot. BioLang defines the payload, so it may carry fields not listed here.
+      additionalProperties: true
       properties:
         kind:
           type: string
@@ -514,9 +573,10 @@ components:
         downloadUrl:
           type: string
         mediaType:
-          type: string
+          type: [string, "null"]
         sha256:
-          type: string
+          type: [string, "null"]
+          description: Given for files up to 64 MiB.
     JobStatus:
       type: string
       enum: [staging, queued, running, succeeded, failed, cancelled]
@@ -590,3 +650,283 @@ components:
         message:
           type: string
           description: What went wrong, for a person to read.
+    ResourceRequest:
+      type: object
+      properties:
+        profile:
+          type: string
+          default: standard
+          description: The id of a resource profile.
+        cpu:
+          type: [integer, "null"]
+        memoryGb:
+          type: [integer, "null"]
+        gpu:
+          type: [integer, "null"]
+    ExecutionMode:
+      type: string
+      enum: [integrated, agent]
+    Health:
+      type: object
+      required: [status, version, executionMode, queueDepth, runningJobs, uptimeSeconds]
+      properties:
+        status:
+          type: string
+          enum: [ok, draining]
+          description: draining while the server is shutting down and takes no new jobs.
+        version:
+          type: string
+        executionMode:
+          $ref: "#/components/schemas/ExecutionMode"
+        queueDepth:
+          type: integer
+          description: Jobs waiting to run.
+        runningJobs:
+          type: integer
+        uptimeSeconds:
+          type: integer
+    ServiceInfo:
+      type: object
+      required: [name, version, apiVersion, executionMode, capabilities]
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        apiVersion:
+          type: string
+        executionMode:
+          $ref: "#/components/schemas/ExecutionMode"
+        capabilities:
+          type: array
+          items:
+            type: string
+    UserInfo:
+      type: object
+      required: [id, displayName, roles]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+    ResourceProfile:
+      type: object
+      required: [id, name, description, cpu, memoryGb, gpu]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        cpu:
+          type: integer
+        memoryGb:
+          type: integer
+        gpu:
+          type: integer
+    Job:
+      type: object
+      required: [id, name, executor, entrypoint, runtimeVersion, resources, priority, tags, dependsOn, inputFiles, inputsReady, retryPolicy, attempt, retryOf, rootJobId, retentionDays, status, createdAt, availableAt, startedAt, finishedAt, exitCode, stdout, stderr, stdoutOffset, stderrOffset, stdoutTruncated, stderrTruncated, workerId, lastHeartbeat, cancelRequested, results]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        executor:
+          type: string
+          enum: [biolang, shell]
+        entrypoint:
+          type: string
+        runtimeVersion:
+          type: [string, "null"]
+        resources:
+          $ref: "#/components/schemas/ResourceRequest"
+        priority:
+          type: integer
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+        dependsOn:
+          type: array
+          items:
+            type: string
+            format: uuid
+        inputFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/InputFile"
+        inputsReady:
+          type: boolean
+        retryPolicy:
+          $ref: "#/components/schemas/RetryPolicy"
+        attempt:
+          type: integer
+          description: 1 for the first run; a retry counts up from the job it retries.
+        retryOf:
+          type: [string, "null"]
+          format: uuid
+          description: The job this one retries.
+        rootJobId:
+          type: [string, "null"]
+          format: uuid
+          description: The first job in a chain of retries.
+        retentionDays:
+          type: [integer, "null"]
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        createdAt:
+          type: string
+          format: date-time
+        availableAt:
+          type: [string, "null"]
+          format: date-time
+          description: When a retry waiting out its backoff may run.
+        startedAt:
+          type: [string, "null"]
+          format: date-time
+        finishedAt:
+          type: [string, "null"]
+          format: date-time
+        exitCode:
+          type: [integer, "null"]
+        stdout:
+          type: string
+          description: The job's standard output, up to the last 4 MiB.
+        stderr:
+          type: string
+          description: The job's standard error, up to the last 4 MiB.
+        stdoutOffset:
+          type: integer
+          description: How many bytes of standard output came before stdout, when it was cut.
+        stderrOffset:
+          type: integer
+        stdoutTruncated:
+          type: boolean
+        stderrTruncated:
+          type: boolean
+        workerId:
+          type: [string, "null"]
+          description: The agent running or that ran the job.
+        lastHeartbeat:
+          type: [string, "null"]
+          format: date-time
+        cancelRequested:
+          type: boolean
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/StructuredResult"
+    JobList:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Job"
+    JobEvent:
+      type: object
+      required: [sequence, timestamp, kind, stream, data]
+      description: The data of each event on the events stream.
+      properties:
+        sequence:
+          type: integer
+          description: Counts up from 1. It is also the event's id on the stream.
+        timestamp:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          description: status, output or result.
+        stream:
+          type: [string, "null"]
+          description: stdout or stderr, for output events.
+        data:
+          type: string
+          description: The new status, the output text, or the result as JSON.
+    ResultPage:
+      type: object
+      required: [resultIndex, name, columns, rows, offset, limit, totalRows, filteredRows]
+      properties:
+        resultIndex:
+          type: integer
+        name:
+          type: string
+        columns:
+          type: array
+          items:
+            type: string
+        rows:
+          type: array
+          items:
+            type: array
+            items: {}
+        offset:
+          type: integer
+        limit:
+          type: integer
+        totalRows:
+          type: integer
+        filteredRows:
+          type: integer
+          description: Rows that match search, before offset and limit.
+    InputUpload:
+      type: object
+      required: [path, received, expected, complete]
+      properties:
+        path:
+          type: string
+        received:
+          type: integer
+          description: Bytes received so far; resume the upload from here.
+        expected:
+          type: integer
+        complete:
+          type: boolean
+    ArtifactList:
+      type: object
+      required: [artifacts]
+      properties:
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+    AgentLease:
+      type: object
+      required: [job]
+      properties:
+        job:
+          anyOf:
+            - $ref: "#/components/schemas/LeasedJob"
+            - type: "null"
+    LeasedJob:
+      type: object
+      required: [job, ownerId, source, command, environment, sourceFiles, inputFiles]
+      properties:
+        job:
+          $ref: "#/components/schemas/Job"
+        ownerId:
+          type: string
+        source:
+          type: string
+        command:
+          type: [string, "null"]
+        environment:
+          type: object
+          additionalProperties:
+            type: string
+        sourceFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourceFile"
+        inputFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/InputFile"

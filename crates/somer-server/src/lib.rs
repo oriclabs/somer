@@ -4467,4 +4467,417 @@ mod tests {
             "followed a file link out of the workspace"
         );
     }
+
+    /// The OpenAPI file, as JSON, for checking responses against.
+    fn openapi() -> serde_json::Value {
+        fn json(yaml: &yaml_rust2::Yaml) -> serde_json::Value {
+            use yaml_rust2::Yaml;
+            match yaml {
+                Yaml::Hash(map) => serde_json::Value::Object(
+                    map.iter()
+                        .map(|(key, value)| {
+                            let key = match key {
+                                Yaml::String(text) => text.clone(),
+                                Yaml::Integer(number) => number.to_string(),
+                                other => panic!("unexpected key {other:?} in the OpenAPI file"),
+                            };
+                            (key, json(value))
+                        })
+                        .collect(),
+                ),
+                Yaml::Array(items) => serde_json::Value::Array(items.iter().map(json).collect()),
+                Yaml::String(text) => json!(text),
+                Yaml::Integer(number) => json!(number),
+                Yaml::Real(text) => json!(text.parse::<f64>().expect("number")),
+                Yaml::Boolean(value) => json!(value),
+                Yaml::Null => serde_json::Value::Null,
+                other => panic!("unexpected {other:?} in the OpenAPI file"),
+            }
+        }
+        let text = include_str!("../../../openapi/somer-v1.yaml");
+        let documents =
+            yaml_rust2::YamlLoader::load_from_str(text).expect("the OpenAPI file parses");
+        json(&documents[0])
+    }
+
+    /// Problems with `value` against `schema`: types, formats, enums,
+    /// required fields, and fields the schema does not describe.
+    fn schema_problems(
+        spec: &serde_json::Value,
+        schema: &serde_json::Value,
+        value: &serde_json::Value,
+        at: &str,
+        problems: &mut Vec<String>,
+    ) {
+        use serde_json::Value;
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let name = reference.rsplit('/').next().unwrap();
+            let target = &spec["components"]["schemas"][name];
+            assert!(!target.is_null(), "{at}: no schema {name}");
+            return schema_problems(spec, target, value, at, problems);
+        }
+        if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+            let fits = options.iter().any(|option| {
+                let mut found = Vec::new();
+                schema_problems(spec, option, value, at, &mut found);
+                found.is_empty()
+            });
+            if !fits {
+                problems.push(format!("{at}: {value} fits none of anyOf"));
+            }
+            return;
+        }
+        if let Some(types) = schema.get("type") {
+            let types: Vec<&str> = match types {
+                Value::String(one) => vec![one.as_str()],
+                Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+                _ => vec![],
+            };
+            let fits = types.iter().any(|kind| match *kind {
+                "null" => value.is_null(),
+                "string" => value.is_string(),
+                "integer" => value.is_i64() || value.is_u64(),
+                "number" => value.is_number(),
+                "boolean" => value.is_boolean(),
+                "object" => value.is_object(),
+                "array" => value.is_array(),
+                _ => false,
+            });
+            if !fits {
+                problems.push(format!("{at}: {value} is not {types:?}"));
+                return;
+            }
+        }
+        if let Some(choices) = schema.get("enum").and_then(Value::as_array)
+            && !value.is_null()
+            && !choices.contains(value)
+        {
+            problems.push(format!("{at}: {value} is not one of {choices:?}"));
+        }
+        if let (Some(format), Some(text)) =
+            (schema.get("format").and_then(Value::as_str), value.as_str())
+        {
+            let ok = match format {
+                "uuid" => uuid::Uuid::parse_str(text).is_ok(),
+                "date-time" => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+                _ => true,
+            };
+            if !ok {
+                problems.push(format!("{at}: {text:?} is not a {format}"));
+            }
+        }
+        if let Some(object) = value.as_object()
+            && (schema.get("properties").is_some() || schema.get("additionalProperties").is_some())
+        {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            for name in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let name = name.as_str().unwrap();
+                if !object.contains_key(name) {
+                    problems.push(format!("{at}: {name} is missing"));
+                }
+            }
+            for (name, field) in object {
+                let at = format!("{at}.{name}");
+                match properties.and_then(|properties| properties.get(name)) {
+                    Some(described) => schema_problems(spec, described, field, &at, problems),
+                    None => match schema.get("additionalProperties") {
+                        Some(Value::Bool(true)) => {}
+                        Some(extra @ Value::Object(_)) => {
+                            schema_problems(spec, extra, field, &at, problems)
+                        }
+                        _ => problems.push(format!("{at} is not in the schema")),
+                    },
+                }
+            }
+        }
+        if let (Some(items), Some(values)) = (schema.get("items"), value.as_array()) {
+            for (index, item) in values.iter().enumerate() {
+                schema_problems(spec, items, item, &format!("{at}[{index}]"), problems);
+            }
+        }
+    }
+
+    /// Checks a response against what the OpenAPI file says `method path`
+    /// answers with that status: the status must be listed, and a JSON body
+    /// must fit the listed schema. Errors are checked against Error.
+    async fn conforms(
+        spec: &serde_json::Value,
+        method: &str,
+        path: &str,
+        response: axum::response::Response,
+    ) -> serde_json::Value {
+        let status = response.status();
+        let is_json = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"application/json"));
+        let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        let value: serde_json::Value = if is_json {
+            serde_json::from_slice(&body).expect("JSON body")
+        } else {
+            serde_json::Value::Null
+        };
+        let at = format!("{} {path} -> {}", method.to_uppercase(), status.as_u16());
+        let schema = if status.is_client_error() || status.is_server_error() {
+            json!({ "$ref": "#/components/schemas/Error" })
+        } else {
+            let listed = &spec["paths"][path][method]["responses"][status.as_str()];
+            assert!(
+                !listed.is_null(),
+                "{at}: the OpenAPI file does not list this status"
+            );
+            let schema = &listed["content"]["application/json"]["schema"];
+            if is_json {
+                assert!(
+                    !schema.is_null(),
+                    "{at}: the OpenAPI file gives no schema for this JSON body"
+                );
+            }
+            schema.clone()
+        };
+        if is_json {
+            let mut problems = Vec::new();
+            schema_problems(spec, &schema, &value, &at, &mut problems);
+            assert!(problems.is_empty(), "{}", problems.join("\n"));
+        }
+        value
+    }
+
+    /// Every endpoint answers as the OpenAPI file says it does. One job goes
+    /// all the way through: inputs, an agent, output and a paged result, an
+    /// artifact, a retry and a cancel.
+    #[tokio::test]
+    async fn every_response_matches_the_openapi_file() {
+        let spec = openapi();
+        let (app, _data) = app().await;
+        let call = |method: &'static str,
+                    uri: String,
+                    token: Option<&'static str>,
+                    body: Option<serde_json::Value>| {
+            let app = app.clone();
+            async move {
+                app.oneshot(request(method, &uri, token, body))
+                    .await
+                    .expect("response")
+            }
+        };
+
+        conforms(
+            &spec,
+            "get",
+            "/healthz",
+            call("GET", "/healthz".into(), None, None).await,
+        )
+        .await;
+        conforms(
+            &spec,
+            "get",
+            "/v1/service-info",
+            call("GET", "/v1/service-info".into(), None, None).await,
+        )
+        .await;
+        conforms(
+            &spec,
+            "get",
+            "/v1/me",
+            call("GET", "/v1/me".into(), Some("alice"), None).await,
+        )
+        .await;
+        conforms(
+            &spec,
+            "get",
+            "/v1/resource-profiles",
+            call("GET", "/v1/resource-profiles".into(), Some("alice"), None).await,
+        )
+        .await;
+
+        let submitted = call(
+            "POST",
+            "/v1/jobs".into(),
+            Some("alice"),
+            Some(json!({
+                "name": "contract",
+                "entrypoint": "main.bl",
+                "source": "1",
+                "tags": { "study": "contract" },
+                "retryPolicy": { "maxAttempts": 2, "backoffSeconds": 0 },
+                "inputFiles": [{ "path": "data/sample.fa", "size": 5 }]
+            })),
+        )
+        .await;
+        let job = conforms(&spec, "post", "/v1/jobs", submitted).await;
+        let id = job["id"].as_str().unwrap().to_string();
+
+        let lease = call("POST", "/v1/agent/jobs:lease".into(), Some("worker"), None).await;
+        conforms(&spec, "post", "/v1/agent/jobs:lease", lease).await;
+        let uploaded = app
+            .clone()
+            .oneshot(upload_request(
+                &format!("/v1/jobs/{id}/inputs/data/sample.fa"),
+                "ACGT\n",
+                "bytes 0-4/5",
+            ))
+            .await
+            .unwrap();
+        conforms(&spec, "put", "/v1/jobs/{id}/inputs/{name}", uploaded).await;
+        let complete = call(
+            "POST",
+            format!("/v1/jobs/{id}/inputs:complete"),
+            Some("alice"),
+            None,
+        )
+        .await;
+        conforms(&spec, "post", "/v1/jobs/{id}/inputs:complete", complete).await;
+        let listed = call("GET", "/v1/jobs".into(), Some("alice"), None).await;
+        conforms(&spec, "get", "/v1/jobs", listed).await;
+
+        let registered = call(
+            "POST",
+            "/v1/agent/register".into(),
+            Some("worker"),
+            Some(json!({ "workerId": "worker", "capabilities": { "executors": ["biolang"], "tools": [{ "name": "bl", "version": "1.8.0" }] } })),
+        )
+        .await;
+        conforms(&spec, "post", "/v1/agent/register", registered).await;
+        let lease = call("POST", "/v1/agent/jobs:lease".into(), Some("worker"), None).await;
+        let lease = conforms(&spec, "post", "/v1/agent/jobs:lease", lease).await;
+        assert_eq!(lease["job"]["job"]["id"], id.as_str());
+        let input = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/v1/agent/jobs/{id}/inputs/data/sample.fa"),
+                Some("worker"),
+                None,
+            ))
+            .await
+            .unwrap();
+        conforms(&spec, "get", "/v1/agent/jobs/{id}/inputs/{name}", input).await;
+        let beat = call(
+            "POST",
+            format!("/v1/agent/jobs/{id}/heartbeat"),
+            Some("worker"),
+            Some(json!({})),
+        )
+        .await;
+        conforms(&spec, "post", "/v1/agent/jobs/{id}/heartbeat", beat).await;
+        for event in [
+            json!({ "kind": "output", "stream": "stdout", "data": "working\n" }),
+            json!({ "kind": "result", "data": "{\"kind\":\"table\",\"columns\":[\"gene\",\"count\"],\"rows\":[[{\"kind\":\"string\",\"value\":\"TP53\"},{\"kind\":\"integer\",\"value\":4}]],\"totalRows\":2,\"truncated\":true,\"dataRef\":\"results/full.jsonl\",\"encoding\":\"jsonl\"}" }),
+        ] {
+            let sent = call(
+                "POST",
+                format!("/v1/agent/jobs/{id}/events"),
+                Some("worker"),
+                Some(event),
+            )
+            .await;
+            conforms(&spec, "post", "/v1/agent/jobs/{id}/events", sent).await;
+        }
+        let artifact = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/agent/jobs/{id}/artifacts/results/full.jsonl"))
+            .header(header::AUTHORIZATION, "Bearer worker")
+            .body(Body::from(
+                "[{\"kind\":\"string\",\"value\":\"TP53\"},{\"kind\":\"integer\",\"value\":4}]\n[{\"kind\":\"string\",\"value\":\"EGFR\"},{\"kind\":\"integer\",\"value\":12}]\n",
+            ))
+            .unwrap();
+        let artifact = app.clone().oneshot(artifact).await.unwrap();
+        conforms(
+            &spec,
+            "put",
+            "/v1/agent/jobs/{id}/artifacts/{name}",
+            artifact,
+        )
+        .await;
+        let finished = call(
+            "POST",
+            format!("/v1/agent/jobs/{id}/finish"),
+            Some("worker"),
+            Some(json!({ "status": "failed", "exitCode": 1 })),
+        )
+        .await;
+        conforms(&spec, "post", "/v1/agent/jobs/{id}/finish", finished).await;
+
+        let job = conforms(
+            &spec,
+            "get",
+            "/v1/jobs/{id}",
+            call("GET", format!("/v1/jobs/{id}"), Some("alice"), None).await,
+        )
+        .await;
+        assert_eq!(job["results"][0]["kind"], "table");
+        let page = call(
+            "GET",
+            format!("/v1/jobs/{id}/results/0?limit=1&sortColumn=1&descending=true"),
+            Some("alice"),
+            None,
+        )
+        .await;
+        let page = conforms(&spec, "get", "/v1/jobs/{id}/results/{index}", page).await;
+        assert_eq!(page["rows"][0][0]["value"], "EGFR");
+        let artifacts = call(
+            "GET",
+            format!("/v1/jobs/{id}/artifacts"),
+            Some("alice"),
+            None,
+        )
+        .await;
+        conforms(&spec, "get", "/v1/jobs/{id}/artifacts", artifacts).await;
+
+        // Each event in the stream is a JobEvent.
+        let events = call("GET", format!("/v1/jobs/{id}/events"), Some("alice"), None).await;
+        assert!(!spec["paths"]["/v1/jobs/{id}/events"]["get"]["responses"]["200"].is_null());
+        let body = to_bytes(events.into_body(), 1024 * 1024).await.unwrap();
+        let mut problems = Vec::new();
+        let mut seen = 0;
+        for line in String::from_utf8_lossy(&body).lines() {
+            if let Some(data) = line
+                .strip_prefix("data: ")
+                .or_else(|| line.strip_prefix("data:"))
+            {
+                let event: serde_json::Value = serde_json::from_str(data).expect("event JSON");
+                schema_problems(
+                    &spec,
+                    &json!({ "$ref": "#/components/schemas/JobEvent" }),
+                    &event,
+                    "event",
+                    &mut problems,
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 3, "only {seen} events");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+        let retried = call("POST", format!("/v1/jobs/{id}/retry"), Some("alice"), None).await;
+        let retry = conforms(&spec, "post", "/v1/jobs/{id}/retry", retried).await;
+        let retry_id = retry["id"].as_str().unwrap().to_string();
+        let cancelled = call(
+            "POST",
+            format!("/v1/jobs/{retry_id}/cancel"),
+            Some("alice"),
+            None,
+        )
+        .await;
+        conforms(&spec, "post", "/v1/jobs/{id}/cancel", cancelled).await;
+
+        // An error has the Error shape.
+        let missing = call(
+            "GET",
+            format!("/v1/jobs/{}", uuid::Uuid::new_v4()),
+            Some("alice"),
+            None,
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        conforms(&spec, "get", "/v1/jobs/{id}", missing).await;
+    }
 }
