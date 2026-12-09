@@ -74,9 +74,22 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
     get:
+      parameters:
+        - in: header
+          name: Last-Event-ID
+          description: Resume after this event; a reconnecting EventSource sends it.
+          schema:
+            type: integer
+            minimum: 0
+        - in: query
+          name: afterSequence
+          description: Resume after this event. Last-Event-ID takes precedence.
+          schema:
+            type: integer
+            minimum: 0
       responses:
         "200":
-          description: Server-sent lifecycle and output events
+          description: Server-sent lifecycle and output events, each with its sequence number as the event id
           content:
             text/event-stream: {}
   /v1/jobs/{id}/results/{index}:

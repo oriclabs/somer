@@ -357,6 +357,14 @@ struct JobQuery {
     limit: Option<usize>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventsQuery {
+    /// Send only events after this sequence number. A `Last-Event-ID`
+    /// header, which a reconnecting EventSource sends, takes precedence.
+    after_sequence: Option<u64>,
+}
+
 async fn list_jobs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -927,15 +935,24 @@ async fn job_events(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<Uuid>,
+    Query(resume): Query<EventsQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let principal = require_user(&state, &headers)?;
     {
         let jobs = state.0.jobs.read().await;
         owned_job(&jobs, id, &principal.id)?;
     }
+    // A reconnecting EventSource sends the id of the last event it saw;
+    // other clients can say the same with ?afterSequence=.
+    let seen = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or(resume.after_sequence)
+        .unwrap_or(0);
     let notifier = event_notifier(&state, id).await;
     let stream = async_stream::stream! {
-        let mut next_sequence = 1;
+        let mut next_sequence = seen.saturating_add(1);
         loop {
             let notified = notifier.notified();
             tokio::pin!(notified);
@@ -4093,6 +4110,80 @@ mod tests {
                 .get("access-control-allow-private-network")
                 .is_none()
         );
+    }
+
+    /// The `id:` of each event in a finished job's stream, read with these
+    /// extra headers and query.
+    async fn event_ids(app: &axum::Router, id: &str, query: &str, last: Option<&str>) -> Vec<u64> {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/jobs/{id}/events{query}"))
+            .header(header::AUTHORIZATION, "Bearer alice");
+        if let Some(last) = last {
+            builder = builder.header("last-event-id", last);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .expect("events");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        String::from_utf8_lossy(&body)
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("id: ")
+                    .or_else(|| line.strip_prefix("id:"))
+            })
+            .map(|value| value.trim().parse().unwrap())
+            .collect()
+    }
+
+    /// A client that reconnects says which event it saw last; the stream
+    /// goes on from there rather than sending everything again.
+    #[tokio::test]
+    async fn a_reconnecting_client_gets_only_the_events_it_missed() {
+        let (app, _data) = app().await;
+        let id = job_with_artifact(&app, "x.txt", "x").await;
+        for line in ["one\n", "two\n", "three\n"] {
+            let event = app
+                .clone()
+                .oneshot(request(
+                    "POST",
+                    &format!("/v1/agent/jobs/{id}/events"),
+                    Some("worker"),
+                    Some(json!({ "kind": "output", "stream": "stdout", "data": line })),
+                ))
+                .await
+                .expect("event");
+            assert_eq!(event.status(), StatusCode::NO_CONTENT);
+        }
+        let finished = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &format!("/v1/agent/jobs/{id}/finish"),
+                Some("worker"),
+                Some(json!({ "status": "succeeded", "exitCode": 0 })),
+            ))
+            .await
+            .expect("finish");
+        assert_eq!(finished.status(), StatusCode::OK);
+
+        let all = event_ids(&app, &id, "", None).await;
+        assert!(all.len() >= 4, "{all:?}");
+        let seen = all[1];
+        let rest: Vec<u64> = all.iter().copied().filter(|n| *n > seen).collect();
+        assert_eq!(
+            event_ids(&app, &id, "", Some(&seen.to_string())).await,
+            rest
+        );
+        assert_eq!(
+            event_ids(&app, &id, &format!("?afterSequence={seen}"), None).await,
+            rest
+        );
+        // A Last-Event-ID that is not a number is ignored, as if absent.
+        assert_eq!(event_ids(&app, &id, "", Some("x")).await, all);
     }
 
     #[test]
