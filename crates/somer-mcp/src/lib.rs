@@ -226,7 +226,7 @@ impl McpServer {
             "submit_job" => self.submit_job(args).await,
             "wait_for_job" => self.wait_for_job(args).await,
             "get_job" => {
-                let id = text(args, "id")?;
+                let id = job_id(args)?;
                 Ok(job_summary(
                     &self
                         .call(Method::GET, &["v1", "jobs", &id], &[], None)
@@ -238,7 +238,7 @@ impl McpServer {
             "list_artifacts" => self.list_artifacts(args).await,
             "read_artifact" => self.read_artifact(args).await,
             "cancel_job" => {
-                let id = text(args, "id")?;
+                let id = job_id(args)?;
                 Ok(job_summary(
                     &self
                         .call(Method::POST, &["v1", "jobs", &id, "cancel"], &[], None)
@@ -282,6 +282,7 @@ impl McpServer {
             .flatten()
         {
             let path = text(input, "path")?;
+            relative_parts("path", &path)?;
             let local = self.local_file(&text(input, "local_path")?).await?;
             inputs.push((path, local));
         }
@@ -358,7 +359,7 @@ impl McpServer {
     }
 
     async fn wait_for_job(&self, args: &Value) -> ToolResult {
-        let id = text(args, "id")?;
+        let id = job_id(args)?;
         let seconds = number(args, "timeout_seconds", Some(60), 1, 600)?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         if let Ok(Err(message)) = tokio::time::timeout_at(deadline, self.follow(&id)).await {
@@ -450,7 +451,7 @@ impl McpServer {
     }
 
     async fn read_result(&self, args: &Value) -> ToolResult {
-        let id = text(args, "id")?;
+        let id = job_id(args)?;
         let index = number(args, "index", None, 0, u32::MAX as u64)?;
         let offset = number(args, "offset", Some(0), 0, u32::MAX as u64)?;
         let mut query = vec![
@@ -502,7 +503,7 @@ impl McpServer {
     }
 
     async fn list_artifacts(&self, args: &Value) -> ToolResult {
-        let id = text(args, "id")?;
+        let id = job_id(args)?;
         let listed = self
             .call(Method::GET, &["v1", "jobs", &id, "artifacts"], &[], None)
             .await?;
@@ -516,7 +517,7 @@ impl McpServer {
     }
 
     async fn read_artifact(&self, args: &Value) -> ToolResult {
-        let id = text(args, "id")?;
+        let id = job_id(args)?;
         let name = text(args, "name")?;
         let offset = number(args, "offset", Some(0), 0, u64::MAX / 2)?;
         let wanted = number(
@@ -527,7 +528,7 @@ impl McpServer {
             MAX_ARTIFACT_BYTES,
         )?;
         let mut segments = vec!["v1", "jobs", id.as_str(), "artifacts"];
-        segments.extend(name.split('/'));
+        segments.extend(relative_parts("name", &name)?);
         let request = self
             .http
             .get(self.url(&segments, &[]))
@@ -554,21 +555,33 @@ impl McpServer {
             .await
             .map_err(|error| self.unreachable(error))?;
         let size = size.unwrap_or(offset + bytes.len() as u64);
-        let more = offset + (bytes.len() as u64) < size;
-        let mut reply = json!({ "name": name, "offset": offset, "bytes": bytes.len(), "size": size, "more": more });
-        if (offset == 0 && bytes.starts_with(&[0x1f, 0x8b]))
-            || bytes.iter().take(8192).any(|byte| *byte == 0)
-        {
-            reply["note"] = json!(format!(
-                "{name} is not text ({size} bytes of binary or compressed data), so it is not shown. A BioLang job can read it and report what it holds."
-            ));
+        let binary = (offset == 0 && bytes.starts_with(&[0x1f, 0x8b]))
+            || bytes.iter().take(8192).any(|byte| *byte == 0);
+        // A character cut in half at the end is left for the next call, so
+        // only the bytes shown count: the next offset starts on that character.
+        let (text, shown) = if binary {
+            (None, bytes.len())
         } else {
-            reply["text"] = json!(utf8_prefix(&bytes));
-            if more {
-                reply["next"] = json!(format!(
-                    "Call read_artifact with offset {} for more.",
-                    offset + bytes.len() as u64
+            let (text, shown) = utf8_prefix(&bytes);
+            (Some(text), shown)
+        };
+        let more = offset + (shown as u64) < size;
+        let mut reply =
+            json!({ "name": name, "offset": offset, "bytes": shown, "size": size, "more": more });
+        match text {
+            None => {
+                reply["note"] = json!(format!(
+                    "{name} is not text ({size} bytes of binary or compressed data), so it is not shown. A BioLang job can read it and report what it holds."
                 ));
+            }
+            Some(text) => {
+                reply["text"] = json!(text);
+                if more {
+                    reply["next"] = json!(format!(
+                        "Call read_artifact with offset {} for more.",
+                        offset + shown as u64
+                    ));
+                }
             }
         }
         Ok(reply)
@@ -685,7 +698,7 @@ impl McpServer {
             .await
             .map_err(unreadable)?;
         let mut segments = vec!["v1", "jobs", id, "inputs"];
-        segments.extend(path.split('/'));
+        segments.extend(relative_parts("path", path)?);
         let mut start = 0;
         while start < local.size {
             let length = UPLOAD_CHUNK.min(local.size - start);
@@ -914,15 +927,71 @@ fn tail(text: &str, limit: usize) -> (&str, bool) {
     (&text[start..], true)
 }
 
-/// `bytes` as text, leaving out a character cut in half at the end.
-fn utf8_prefix(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(error) if error.error_len().is_none() => {
-            String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into_owned()
+/// `bytes` as text, leaving out a character cut in half at the end, and how
+/// many bytes that text covers. Other invalid bytes show as U+FFFD.
+fn utf8_prefix(bytes: &[u8]) -> (String, usize) {
+    let shown = bytes.len() - cut_character(bytes);
+    // A chunk holding only part of one character is shown as it is, so that
+    // paging still moves forward.
+    let shown = if shown == 0 { bytes.len() } else { shown };
+    (String::from_utf8_lossy(&bytes[..shown]).into_owned(), shown)
+}
+
+/// How many bytes at the end of `bytes` start a character that does not
+/// finish there: 0 when the last character is whole.
+fn cut_character(bytes: &[u8]) -> usize {
+    // A character starts at most 3 bytes before its last byte.
+    for back in 1..=bytes.len().min(4) {
+        let byte = bytes[bytes.len() - back];
+        if byte & 0b1100_0000 == 0b1000_0000 {
+            continue; // a continuation byte
         }
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        let length = match byte {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if back < length { back } else { 0 };
     }
+    0
+}
+
+/// The job id argument. SOMER's ids are UUIDs; anything else, such as `..`
+/// or a value with `/`, would change which endpoint the request reaches.
+fn job_id(args: &Value) -> Result<String, String> {
+    let id = text(args, "id")?;
+    let shape_ok = id.len() == 36
+        && id.char_indices().all(|(at, c)| {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if shape_ok {
+        Ok(id)
+    } else {
+        Err(format!(
+            "id {id:?} is not a SOMER job id. Job ids look like 3f2b6c1e-8a4d-4c7e-9b0a-2d5e6f7a8b9c; get one from submit_job or list_jobs."
+        ))
+    }
+}
+
+/// The parts of a job-relative path such as `results/summary.tsv`. Empty,
+/// `.` and `..` parts are refused: the URL would silently drop them and so
+/// name a different file than the one asked for.
+fn relative_parts<'a>(key: &str, path: &'a str) -> Result<Vec<&'a str>, String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err(format!(
+            "{key} {path:?} must be a path inside the job, like results/summary.tsv, with no empty, '.' or '..' parts."
+        ));
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -938,8 +1007,56 @@ mod tests {
     #[test]
     fn a_character_cut_in_half_at_the_end_is_left_out() {
         let bytes = "Gène".as_bytes();
-        assert_eq!(utf8_prefix(&bytes[..2]), "G");
-        assert_eq!(utf8_prefix(bytes), "Gène");
+        assert_eq!(utf8_prefix(&bytes[..2]), ("G".to_string(), 1));
+        assert_eq!(utf8_prefix(bytes), ("Gène".to_string(), 5));
+        // A 4-byte character cut after 1, 2 and 3 of its bytes.
+        let bytes = "a🧬".as_bytes();
+        for cut in 2..5 {
+            assert_eq!(utf8_prefix(&bytes[..cut]), ("a".to_string(), 1));
+        }
+    }
+
+    #[test]
+    fn paging_by_the_shown_bytes_loses_no_character() {
+        let whole = "αβγ Gène 🧬 ok".as_bytes();
+        for page in 1..8 {
+            let mut offset = 0;
+            let mut read = String::new();
+            while offset < whole.len() {
+                let end = (offset + page).min(whole.len());
+                let (text, shown) = utf8_prefix(&whole[offset..end]);
+                read.push_str(&text);
+                offset += shown;
+            }
+            if page >= 4 {
+                assert_eq!(read, "αβγ Gène 🧬 ok", "page of {page} bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn job_ids_must_be_uuids() {
+        let id = "3f2b6c1e-8a4d-4c7e-9b0a-2d5e6f7a8b9c";
+        assert_eq!(job_id(&json!({ "id": id })), Ok(id.to_string()));
+        for bad in [
+            "..",
+            "a/b",
+            "jobs",
+            "3f2b6c1e-8a4d-4c7e-9b0a-2d5e6f7a8b9c/x",
+        ] {
+            assert!(job_id(&json!({ "id": bad })).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn job_paths_refuse_empty_and_dot_parts() {
+        assert_eq!(
+            relative_parts("name", "results/summary.tsv"),
+            Ok(vec!["results", "summary.tsv"])
+        );
+        for bad in ["../../../me", "a/../b", "./a", "a//b", "/a", "a/", "."] {
+            assert!(relative_parts("name", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
