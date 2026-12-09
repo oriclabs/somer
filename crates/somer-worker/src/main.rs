@@ -215,7 +215,13 @@ async fn execute_in_root(
     let mut command = match leased.job.executor.as_str() {
         "biolang" => {
             let mut command = Command::new(biolang);
-            command.arg("run").arg(&source).arg("--events");
+            // bl runs inside the job's folder (current_dir below), so the
+            // script is named from there; `source` breaks when
+            // SOMER_WORK_ROOT is relative.
+            command
+                .arg("run")
+                .arg(&leased.job.entrypoint)
+                .arg("--events");
             command
         }
         "shell" => shell_command(

@@ -1559,7 +1559,10 @@ async fn execute_integrated(state: AppState, id: Uuid) -> Result<(), ApiError> {
             return Ok(());
         }
     }
-    let source_path = work.join(&entrypoint);
+    // bl runs inside the job's folder, so the script is named from there. A
+    // path through the data folder broke when that folder was relative, as
+    // the default "data" is.
+    let source_path = PathBuf::from(&entrypoint);
     let mut command = integrated_command(
         &state.0.config.biolang_bin,
         &executor,
@@ -3614,6 +3617,102 @@ mod tests {
         assert_eq!(output.len(), MAX_OUTPUT_BYTES);
         assert_eq!(offset, 1_024);
         assert!(truncated);
+    }
+
+    /// A stand-in for `bl` that succeeds only if the script it is given
+    /// exists from the folder it runs in, as the real one needs.
+    fn stand_in_bl(dir: &std::path::Path) -> std::path::PathBuf {
+        #[cfg(windows)]
+        {
+            let path = dir.join("bl.cmd");
+            std::fs::write(
+                &path,
+                "@if exist \"%~2\" (echo found) else (echo missing %2 & exit /b 1)\r\n",
+            )
+            .expect("stand-in bl");
+            path
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("bl");
+            std::fs::write(
+                &path,
+                "#!/bin/sh\nif [ -f \"$2\" ]; then echo found; else echo \"missing $2\"; exit 1; fi\n",
+            )
+            .expect("stand-in bl");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("make it runnable");
+            path
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_data_folder_still_gives_bl_a_script_it_can_find() {
+        // SOMER_DATA_DIR defaults to the relative "data", and bl runs inside
+        // the job's folder, so the script has to be named from there.
+        let tools = TempDir::new().expect("tools directory");
+        // Tests run in this crate's folder; the workspace's target folder is
+        // two up and already ignored.
+        let relative = std::path::PathBuf::from("../../target")
+            .join(format!("relative-data-{}", uuid::Uuid::new_v4()));
+        let app = build_app(AppConfig {
+            data_dir: relative.clone(),
+            biolang_bin: stand_in_bl(tools.path()),
+            tokens: "alice=user:alice:Alice".to_string(),
+            execution_mode: ExecutionMode::Integrated,
+            allowed_executors: vec!["biolang".to_string()],
+            max_concurrent_jobs: 1,
+            default_job_ttl: Some(Duration::from_secs(30 * 86_400)),
+            cleanup_interval: Duration::from_secs(3_600),
+            shutdown_timeout: Duration::from_secs(5),
+            allow_unsafe_integrated_shell: false,
+            cors_origins: Vec::new(),
+        })
+        .await
+        .expect("app");
+        let submitted = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/v1/jobs",
+                Some("alice"),
+                Some(json!({
+                    "name": "main.bl",
+                    "entrypoint": "main.bl",
+                    "source": "println(1)"
+                })),
+            ))
+            .await
+            .expect("submit");
+        assert_eq!(submitted.status(), StatusCode::ACCEPTED);
+        let id = json_body(submitted).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let response = app
+                    .clone()
+                    .oneshot(request(
+                        "GET",
+                        &format!("/v1/jobs/{id}"),
+                        Some("alice"),
+                        None,
+                    ))
+                    .await
+                    .expect("job");
+                let job = json_body(response).await;
+                if job["status"] != "queued" && job["status"] != "running" {
+                    break job;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the job did not finish");
+        let _ = std::fs::remove_dir_all(&relative);
+        assert_eq!(finished["status"], "succeeded", "{finished}");
     }
 
     #[tokio::test]
