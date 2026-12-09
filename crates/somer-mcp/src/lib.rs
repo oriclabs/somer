@@ -562,7 +562,8 @@ impl McpServer {
         let (text, shown) = if binary {
             (None, bytes.len())
         } else {
-            let (text, shown) = utf8_prefix(&bytes);
+            let at_end = offset + bytes.len() as u64 >= size;
+            let (text, shown) = utf8_prefix(&bytes, at_end);
             (Some(text), shown)
         };
         let more = offset + (shown as u64) < size;
@@ -929,8 +930,14 @@ fn tail(text: &str, limit: usize) -> (&str, bool) {
 
 /// `bytes` as text, leaving out a character cut in half at the end, and how
 /// many bytes that text covers. Other invalid bytes show as U+FFFD.
-fn utf8_prefix(bytes: &[u8]) -> (String, usize) {
-    let shown = bytes.len() - cut_character(bytes);
+fn utf8_prefix(bytes: &[u8], at_end: bool) -> (String, usize) {
+    // At the end of the file no later page can finish a character, so a
+    // broken one is shown (as U+FFFD) rather than held back.
+    let shown = if at_end {
+        bytes.len()
+    } else {
+        bytes.len() - cut_character(bytes)
+    };
     // A chunk holding only part of one character is shown as it is, so that
     // paging still moves forward.
     let shown = if shown == 0 { bytes.len() } else { shown };
@@ -946,10 +953,12 @@ fn cut_character(bytes: &[u8]) -> usize {
         if byte & 0b1100_0000 == 0b1000_0000 {
             continue; // a continuation byte
         }
+        // Only bytes that can start a valid character: C0, C1 and F5 to FF
+        // never do, so they are taken as complete (and shown as U+FFFD).
         let length = match byte {
-            0xC0..=0xDF => 2,
+            0xC2..=0xDF => 2,
             0xE0..=0xEF => 3,
-            0xF0..=0xF7 => 4,
+            0xF0..=0xF4 => 4,
             _ => 1,
         };
         return if back < length { back } else { 0 };
@@ -983,12 +992,15 @@ fn job_id(args: &Value) -> Result<String, String> {
 /// name a different file than the one asked for.
 fn relative_parts<'a>(key: &str, path: &'a str) -> Result<Vec<&'a str>, String> {
     let parts: Vec<&str> = path.split('/').collect();
-    if parts
-        .iter()
-        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    // A backslash is a separator on a Windows server and a plain character
+    // elsewhere, so `..\x` would mean different files; refuse it everywhere.
+    if path.contains('\\')
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == "..")
     {
         return Err(format!(
-            "{key} {path:?} must be a path inside the job, like results/summary.tsv, with no empty, '.' or '..' parts."
+            "{key} {path:?} must be a path inside the job, like results/summary.tsv, with / between parts and no empty, '.' or '..' parts."
         ));
     }
     Ok(parts)
@@ -1007,13 +1019,27 @@ mod tests {
     #[test]
     fn a_character_cut_in_half_at_the_end_is_left_out() {
         let bytes = "Gène".as_bytes();
-        assert_eq!(utf8_prefix(&bytes[..2]), ("G".to_string(), 1));
-        assert_eq!(utf8_prefix(bytes), ("Gène".to_string(), 5));
+        assert_eq!(utf8_prefix(&bytes[..2], false), ("G".to_string(), 1));
+        assert_eq!(utf8_prefix(bytes, false), ("Gène".to_string(), 5));
         // A 4-byte character cut after 1, 2 and 3 of its bytes.
         let bytes = "a🧬".as_bytes();
         for cut in 2..5 {
-            assert_eq!(utf8_prefix(&bytes[..cut]), ("a".to_string(), 1));
+            assert_eq!(utf8_prefix(&bytes[..cut], false), ("a".to_string(), 1));
         }
+    }
+
+    #[test]
+    fn a_broken_character_at_the_end_of_the_file_is_shown() {
+        // Nothing follows to finish it, so holding it back would leave it
+        // unread for good.
+        let bytes = "a🧬".as_bytes();
+        assert_eq!(utf8_prefix(&bytes[..3], true), ("a\u{FFFD}".to_string(), 3));
+        // Bytes that never start a character are not held back either.
+        for lead in [0xC0u8, 0xC1, 0xF5, 0xFF] {
+            assert_eq!(cut_character(&[b'a', lead]), 0, "{lead:#x}");
+        }
+        assert_eq!(cut_character(&[b'a', 0xC3]), 1);
+        assert_eq!(cut_character(&[b'a', 0xF4, 0x8F]), 2);
     }
 
     #[test]
@@ -1024,7 +1050,7 @@ mod tests {
             let mut read = String::new();
             while offset < whole.len() {
                 let end = (offset + page).min(whole.len());
-                let (text, shown) = utf8_prefix(&whole[offset..end]);
+                let (text, shown) = utf8_prefix(&whole[offset..end], end == whole.len());
                 read.push_str(&text);
                 offset += shown;
             }
@@ -1054,7 +1080,17 @@ mod tests {
             relative_parts("name", "results/summary.tsv"),
             Ok(vec!["results", "summary.tsv"])
         );
-        for bad in ["../../../me", "a/../b", "./a", "a//b", "/a", "a/", "."] {
+        for bad in [
+            "../../../me",
+            "a/../b",
+            "./a",
+            "a//b",
+            "/a",
+            "a/",
+            ".",
+            "..\\x",
+            "a\\b",
+        ] {
             assert!(relative_parts("name", bad).is_err(), "{bad}");
         }
     }
