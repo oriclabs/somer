@@ -587,12 +587,7 @@ async fn get_result_page(
         .collect::<Vec<_>>();
     if let Some(column) = query.sort_column {
         filtered.sort_by(|left, right| {
-            let left = left.as_array().and_then(|row| row.get(column));
-            let right = right.as_array().and_then(|row| row.get(column));
-            let ordering = match (left.and_then(serde_json::Value::as_f64), right.and_then(serde_json::Value::as_f64)) {
-                (Some(left), Some(right)) => left.total_cmp(&right),
-                _ => left.map(serde_json::Value::to_string).cmp(&right.map(serde_json::Value::to_string)),
-            };
+            let ordering = compare_result_rows(left, right, column);
             if query.descending.unwrap_or(false) {
                 ordering.reverse()
             } else {
@@ -4050,6 +4045,55 @@ mod tests {
             builder = builder.header(header::RANGE, range);
         }
         builder.body(Body::empty()).expect("download request")
+    }
+
+    #[tokio::test]
+    async fn an_inline_table_sorts_numbers_as_numbers() {
+        let (app, _data) = app().await;
+        let id = job_with_artifact(&app, "unused.txt", "").await;
+        let table = json!({
+            "kind": "table",
+            "columns": ["gene", "count"],
+            "rows": [
+                [{ "kind": "string", "value": "TP53" }, { "kind": "integer", "value": 4 }],
+                [{ "kind": "string", "value": "EGFR" }, { "kind": "integer", "value": 12 }],
+                [{ "kind": "string", "value": "KRAS" }, { "kind": "integer", "value": 100 }],
+            ]
+        });
+        let sent = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &format!("/v1/agent/jobs/{id}/events"),
+                Some("worker"),
+                Some(json!({ "kind": "result", "data": table.to_string() })),
+            ))
+            .await
+            .expect("result");
+        assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+        for (descending, expected) in [
+            (false, ["TP53", "EGFR", "KRAS"]),
+            (true, ["KRAS", "EGFR", "TP53"]),
+        ] {
+            let page = app
+                .clone()
+                .oneshot(request(
+                    "GET",
+                    &format!("/v1/jobs/{id}/results/0?sortColumn=1&descending={descending}"),
+                    Some("alice"),
+                    None,
+                ))
+                .await
+                .expect("page");
+            let page = json_body(page).await;
+            let genes: Vec<&str> = page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[0]["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(genes, expected, "descending={descending}");
+        }
     }
 
     #[tokio::test]
