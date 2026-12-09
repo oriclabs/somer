@@ -344,11 +344,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [cancelRequested]
-                properties:
-                  cancelRequested:
-                    type: boolean
+                $ref: "#/components/schemas/AgentHeartbeatResponse"
   /v1/agent/jobs/{id}/events:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -930,3 +926,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InputFile"
+    AgentHeartbeatResponse:
+      type: object
+      required: [cancelRequested]
+      properties:
+        cancelRequested:
+          type: boolean
+          description: Someone asked to cancel the job; stop it and finish it as cancelled.
