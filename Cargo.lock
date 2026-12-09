@@ -1233,22 +1233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "somer-agent"
-version = "0.1.3"
-dependencies = [
- "anyhow",
- "futures-util",
- "reqwest",
- "serde_json",
- "somer-protocol",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
 name = "somer-mcp"
 version = "0.1.3"
 dependencies = [
@@ -1300,6 +1284,22 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "yaml-rust2",
+]
+
+[[package]]
+name = "somer-worker"
+version = "0.1.3"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "somer-protocol",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-export type ExecutionMode = "integrated" | "agent";
+export type ExecutionMode = "integrated" | "worker";
 export type JobStatus = "staging" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface SomerClientOptions {
@@ -90,7 +90,7 @@ export interface ToolVersion {
   path?: string;
 }
 
-export interface AgentCapabilities {
+export interface WorkerCapabilities {
   executors: string[];
   tools: ToolVersion[];
   ownerIds?: string[];

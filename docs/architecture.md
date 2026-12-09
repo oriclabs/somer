@@ -13,9 +13,9 @@ BioLang Desktop -- LocalNativeBackend --> bl
                              |
 BioLang Studio  -- WASM      +--> SOMER v1 API --> repository
         |                    |         |
-        +-- SomerBackend ----+         +--> integrated worker --> bl
+        +-- SomerBackend ----+         +--> runs jobs itself --> bl
                                        |
-                                       +--> agent queue --> somer-agent --> bl
+                                       +--> worker queue --> somer-worker --> bl
 ```
 
 Desktop uses Tauri IPC for local work and HTTP only after the user selects a
@@ -28,7 +28,7 @@ response model remotely.
 - The token resolves to a server-side principal.
 - Submission requests never contain a user identifier.
 - Read, cancel, event, and artifact routes return `404` for another user's job.
-- Agent credentials cannot call user routes, and user credentials cannot lease jobs.
+- Worker credentials cannot call user routes, and user credentials cannot lease jobs.
 - Desktop and Studio keep tokens in process/session memory. They do not persist
   tokens in browser local storage.
 
@@ -43,7 +43,7 @@ secret store.
 Job state and events are durable under `SOMER_DATA_DIR/jobs/<uuid>`. A server
 restart marks an interrupted running job failed instead of silently rerunning
 it and can create a linked retry attempt. Integrated cancellation kills the
-child process; agent cancellation is persisted and delivered in heartbeat
+child process; worker cancellation is persisted and delivered in heartbeat
 responses. Dependencies gate eligibility, then priority and creation time
 determine lease order.
 
@@ -65,7 +65,7 @@ offsets, limits, filtering, and optional sorting without sending the complete
 dataset to Desktop. Result IDs and names are stable so run comparison does not
 depend on emission order.
 
-Integrated workers collect generated files recursively. Agents upload generated
+When the server runs a job itself, it collects generated files recursively. Workers upload generated
 files before deleting their temporary workspace. User artifact routes require
 the same owner-scoped authentication as job routes and return media type,
 size, download URL, and SHA-256 for files small enough to checksum without
@@ -80,12 +80,12 @@ large artifacts without buffering the entire file.
 The server starts BioLang itself. This is the default for a workstation or a
 single lab server and has no separate local daemon.
 
-### Agent
+### Worker
 
-The server leases queued jobs to `somer-agent`. This keeps execution independent
+The server leases queued jobs to `somer-worker`. This keeps execution independent
 from Desktop or Studio and allows a worker to run on another machine. The
-agent runs BioLang or explicitly enabled shell commands. Agents can advertise
-an owner allowlist. In shared environments, deploy each agent under a dedicated
+worker runs BioLang or explicitly enabled shell commands. Workers can advertise
+an owner allowlist. In shared environments, deploy each worker under a dedicated
 OS account or container because path partitioning and environment clearing are
 defense in depth, not a hostile-code sandbox.
 

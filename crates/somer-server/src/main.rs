@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("SOMER_BIND must be a socket address")?;
     let execution_mode = match env::var("SOMER_EXECUTION_MODE").as_deref() {
-        Ok("agent") => ExecutionMode::Agent,
+        Ok("worker") => ExecutionMode::Worker,
         _ => ExecutionMode::Integrated,
     };
     let tokens = match env::var("SOMER_TOKENS") {
@@ -29,12 +29,12 @@ async fn main() -> anyhow::Result<()> {
             // were, work for anything that has read this file: a page that
             // reaches the server by DNS rebinding, another user's process.
             let user = format!("dev-user-{}", uuid::Uuid::new_v4().simple());
-            let agent = format!("dev-agent-{}", uuid::Uuid::new_v4().simple());
+            let worker = format!("dev-worker-{}", uuid::Uuid::new_v4().simple());
             info!("SOMER_DEV_MODE: this run's user token is {user}");
             info!(
-                "SOMER_DEV_MODE: this run's agent token is {agent} (SOMER_AGENT_TOKEN for somer-agent)"
+                "SOMER_DEV_MODE: this run's worker token is {worker} (SOMER_WORKER_TOKEN for somer-worker)"
             );
-            format!("{user}=user:developer:Developer;{agent}=agent:local-agent:Local Agent")
+            format!("{user}=user:developer:Developer;{worker}=worker:local-worker:Local Worker")
         }
         Err(_) => anyhow::bail!("SOMER_TOKENS is required unless SOMER_DEV_MODE=true"),
     };

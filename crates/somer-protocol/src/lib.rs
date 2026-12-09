@@ -20,7 +20,7 @@ pub struct ServiceInfo {
 #[serde(rename_all = "camelCase")]
 pub enum ExecutionMode {
     Integrated,
-    Agent,
+    Worker,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ pub struct ToolVersion {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentCapabilities {
+pub struct WorkerCapabilities {
     #[serde(default)]
     pub executors: Vec<String>,
     #[serde(default)]
@@ -160,9 +160,9 @@ pub struct AgentCapabilities {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentRegistrationRequest {
+pub struct WorkerRegistrationRequest {
     pub worker_id: String,
-    pub capabilities: AgentCapabilities,
+    pub capabilities: WorkerCapabilities,
 }
 
 fn default_executor() -> String {
@@ -281,7 +281,7 @@ pub struct ErrorResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentLease {
+pub struct WorkerLease {
     pub job: Option<LeasedJob>,
 }
 
@@ -303,7 +303,7 @@ pub struct LeasedJob {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentEventRequest {
+pub struct WorkerEventRequest {
     pub kind: String,
     pub stream: Option<String>,
     pub data: String,
@@ -311,19 +311,19 @@ pub struct AgentEventRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentFinishRequest {
+pub struct WorkerFinishRequest {
     pub status: JobStatus,
     pub exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentHeartbeatRequest {
+pub struct WorkerHeartbeatRequest {
     pub worker_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentHeartbeatResponse {
+pub struct WorkerHeartbeatResponse {
     pub cancel_requested: bool,
 }

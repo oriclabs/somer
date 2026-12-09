@@ -27,10 +27,10 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use somer_protocol::{
-    API_VERSION, AgentCapabilities, AgentEventRequest, AgentFinishRequest, AgentHeartbeatRequest,
-    AgentHeartbeatResponse, AgentLease, AgentRegistrationRequest, Artifact, ArtifactList,
-    ErrorResponse, ExecutionMode, InputFile, Job, JobEvent, JobList, JobStatus, LeasedJob,
-    ResourceProfile, ServiceInfo, SourceFile, SubmitJobRequest, UserInfo,
+    API_VERSION, Artifact, ArtifactList, ErrorResponse, ExecutionMode, InputFile, Job, JobEvent,
+    JobList, JobStatus, LeasedJob, ResourceProfile, ServiceInfo, SourceFile, SubmitJobRequest,
+    UserInfo, WorkerCapabilities, WorkerEventRequest, WorkerFinishRequest, WorkerHeartbeatRequest,
+    WorkerHeartbeatResponse, WorkerLease, WorkerRegistrationRequest,
 };
 use tokio::{
     fs,
@@ -51,10 +51,10 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RETAINED_EVENTS: usize = 2_048;
 const PERSIST_DEBOUNCE: Duration = Duration::from_secs(5);
-const AGENT_LEASE_TIMEOUT: chrono::Duration = chrono::Duration::minutes(5);
+const WORKER_LEASE_TIMEOUT: chrono::Duration = chrono::Duration::minutes(5);
 const MAX_INPUT_FILES: usize = 1_024;
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
-const MAX_AGENT_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
+const MAX_WORKER_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_CHECKSUM_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -103,7 +103,7 @@ struct InnerState {
     jobs: RwLock<HashMap<Uuid, StoredJob>>,
     cancellations: Mutex<HashMap<Uuid, oneshot::Sender<()>>>,
     event_notifiers: RwLock<HashMap<Uuid, Arc<Notify>>>,
-    agent_capabilities: RwLock<HashMap<String, AgentCapabilities>>,
+    worker_capabilities: RwLock<HashMap<String, WorkerCapabilities>>,
     persist_lock: Mutex<()>,
     scheduled_persists: Mutex<HashSet<Uuid>>,
     integrated_slots: Arc<Semaphore>,
@@ -192,7 +192,7 @@ pub async fn build_app_with_handle(config: AppConfig) -> anyhow::Result<(Router,
         jobs: RwLock::new(jobs),
         cancellations: Mutex::new(HashMap::new()),
         event_notifiers: RwLock::new(event_notifiers),
-        agent_capabilities: RwLock::new(HashMap::new()),
+        worker_capabilities: RwLock::new(HashMap::new()),
         persist_lock: Mutex::new(()),
         scheduled_persists: Mutex::new(HashSet::new()),
         integrated_slots: Arc::new(Semaphore::new(max_concurrent_jobs)),
@@ -245,18 +245,18 @@ pub async fn build_app_with_handle(config: AppConfig) -> anyhow::Result<(Router,
         .route("/v1/jobs/{id}/inputs/{*name}", put(upload_input))
         .route("/v1/jobs/{id}/artifacts", get(list_artifacts))
         .route("/v1/jobs/{id}/artifacts/{*name}", get(download_artifact))
-        .route("/v1/agent/register", post(register_agent))
-        .route("/v1/agent/jobs:lease", post(lease_job))
-        .route("/v1/agent/jobs/{id}/events", post(agent_event))
-        .route("/v1/agent/jobs/{id}/finish", post(agent_finish))
-        .route("/v1/agent/jobs/{id}/heartbeat", post(agent_heartbeat))
+        .route("/v1/worker/register", post(register_worker))
+        .route("/v1/worker/jobs:lease", post(lease_job))
+        .route("/v1/worker/jobs/{id}/events", post(worker_event))
+        .route("/v1/worker/jobs/{id}/finish", post(worker_finish))
+        .route("/v1/worker/jobs/{id}/heartbeat", post(worker_heartbeat))
         .route(
-            "/v1/agent/jobs/{id}/artifacts/{*name}",
-            put(upload_agent_artifact),
+            "/v1/worker/jobs/{id}/artifacts/{*name}",
+            put(upload_worker_artifact),
         )
         .route(
-            "/v1/agent/jobs/{id}/inputs/{*name}",
-            get(download_agent_input),
+            "/v1/worker/jobs/{id}/inputs/{*name}",
+            get(download_worker_input),
         )
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -333,7 +333,7 @@ async fn service_info(State(state): State<AppState>) -> Json<ServiceInfo> {
                 "jobs".to_string(),
                 "events".to_string(),
                 "artifacts".to_string(),
-                "agents".to_string(),
+                "workers".to_string(),
             ])
             .collect(),
     })
@@ -1228,12 +1228,12 @@ fn content_disposition(name: &str) -> String {
     format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
-async fn register_agent(
+async fn register_worker(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<AgentRegistrationRequest>,
+    Json(request): Json<WorkerRegistrationRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let principal = require_agent(&state, &headers)?;
+    let principal = require_worker(&state, &headers)?;
     let worker_id = if request.worker_id.trim().is_empty() {
         principal.id
     } else {
@@ -1255,7 +1255,7 @@ async fn register_agent(
     capabilities.owner_ids.dedup();
     state
         .0
-        .agent_capabilities
+        .worker_capabilities
         .write()
         .await
         .insert(worker_id, capabilities);
@@ -1266,12 +1266,12 @@ async fn lease_job(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let principal = require_agent(&state, &headers)?;
-    if state.0.config.execution_mode != ExecutionMode::Agent {
+    let principal = require_worker(&state, &headers)?;
+    if state.0.config.execution_mode != ExecutionMode::Worker {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "integrated_mode",
-            "Server is using its integrated worker",
+            "This server runs jobs itself; set SOMER_EXECUTION_MODE=worker to use workers",
         ));
     }
     if !state.0.accepting.load(Ordering::Acquire) {
@@ -1285,12 +1285,12 @@ async fn lease_job(
         .to_string();
     let capabilities = state
         .0
-        .agent_capabilities
+        .worker_capabilities
         .read()
         .await
         .get(&worker_id)
         .cloned()
-        .unwrap_or_else(|| AgentCapabilities {
+        .unwrap_or_else(|| WorkerCapabilities {
             executors: vec!["biolang".to_string()],
             tools: Vec::new(),
             owner_ids: Vec::new(),
@@ -1334,7 +1334,7 @@ async fn lease_job(
     stored.job.worker_id = Some(worker_id);
     stored.job.last_heartbeat = Some(Utc::now());
     push_event(stored, "status", None, "running");
-    let lease = AgentLease {
+    let lease = WorkerLease {
         job: Some(LeasedJob {
             job: stored.job.clone(),
             owner_id: stored.owner_id.clone(),
@@ -1367,19 +1367,19 @@ async fn fail_blocked_jobs(state: &AppState) {
     }
 }
 
-async fn agent_heartbeat(
+async fn worker_heartbeat(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<Uuid>,
-    Json(request): Json<AgentHeartbeatRequest>,
-) -> Result<Json<AgentHeartbeatResponse>, ApiError> {
-    let principal = require_agent(&state, &headers)?;
+    Json(request): Json<WorkerHeartbeatRequest>,
+) -> Result<Json<WorkerHeartbeatResponse>, ApiError> {
+    let principal = require_worker(&state, &headers)?;
     let worker_id = request.worker_id.as_deref().unwrap_or(&principal.id);
     {
         let mut jobs = state.0.jobs.write().await;
         let stored = jobs.get_mut(&id).ok_or_else(not_found)?;
         if stored.job.status != JobStatus::Running {
-            return Ok(Json(AgentHeartbeatResponse {
+            return Ok(Json(WorkerHeartbeatResponse {
                 cancel_requested: stored.job.cancel_requested,
             }));
         }
@@ -1394,16 +1394,16 @@ async fn agent_heartbeat(
         let cancel_requested = stored.job.cancel_requested;
         drop(jobs);
         schedule_persist(&state, id).await;
-        Ok(Json(AgentHeartbeatResponse { cancel_requested }))
+        Ok(Json(WorkerHeartbeatResponse { cancel_requested }))
     }
 }
 
-async fn download_agent_input(
+async fn download_worker_input(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath((id, name)): AxumPath<(Uuid, String)>,
 ) -> Result<Response, ApiError> {
-    require_agent_job(&state, &headers, id).await?;
+    require_worker_job(&state, &headers, id).await?;
     let relative = safe_relative_path(&name)?;
     {
         let jobs = state.0.jobs.read().await;
@@ -1427,25 +1427,25 @@ async fn download_agent_input(
         .map_err(ApiError::internal)
 }
 
-async fn upload_agent_artifact(
+async fn upload_worker_artifact(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath((id, name)): AxumPath<(Uuid, String)>,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    require_agent_job(&state, &headers, id).await?;
+    require_worker_job(&state, &headers, id).await?;
     let relative = safe_relative_path(&name)?;
     let destination = artifacts_dir(&state, id).join(&relative);
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).await.map_err(ApiError::internal)?;
     }
-    let bytes = to_bytes(body, MAX_AGENT_ARTIFACT_BYTES)
+    let bytes = to_bytes(body, MAX_WORKER_ARTIFACT_BYTES)
         .await
         .map_err(|_| {
             ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "artifact_too_large",
-                "Agent artifacts are limited to 512 MiB per upload",
+                "Worker artifacts are limited to 512 MiB per upload",
             )
         })?;
     fs::write(&destination, bytes)
@@ -1462,18 +1462,18 @@ async fn upload_agent_artifact(
     Ok(StatusCode::CREATED)
 }
 
-async fn agent_event(
+async fn worker_event(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<Uuid>,
-    Json(request): Json<AgentEventRequest>,
+    Json(request): Json<WorkerEventRequest>,
 ) -> Result<StatusCode, ApiError> {
-    require_agent_job(&state, &headers, id).await?;
+    require_worker_job(&state, &headers, id).await?;
     if request.data.len() > MAX_EVENT_BYTES {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "event_too_large",
-            "Agent events are limited to 2 MiB",
+            "Worker events are limited to 2 MiB",
         ));
     }
     append_event(
@@ -1487,13 +1487,13 @@ async fn agent_event(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn agent_finish(
+async fn worker_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<Uuid>,
-    Json(request): Json<AgentFinishRequest>,
+    Json(request): Json<WorkerFinishRequest>,
 ) -> Result<Json<Job>, ApiError> {
-    require_agent_job(&state, &headers, id).await?;
+    require_worker_job(&state, &headers, id).await?;
     if !request.status.terminal() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -2500,10 +2500,10 @@ async fn load_jobs(data_dir: &Path) -> anyhow::Result<HashMap<Uuid, StoredJob>> 
 async fn recover_stale_leases(state: AppState) {
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
-        if state.0.config.execution_mode != ExecutionMode::Agent {
+        if state.0.config.execution_mode != ExecutionMode::Worker {
             continue;
         }
-        let cutoff = Utc::now() - AGENT_LEASE_TIMEOUT;
+        let cutoff = Utc::now() - WORKER_LEASE_TIMEOUT;
         let stale = {
             let jobs = state.0.jobs.read().await;
             jobs.values()
@@ -2524,7 +2524,7 @@ async fn recover_stale_leases(state: AppState) {
                 id,
                 "output",
                 Some("stderr"),
-                "SOMER: agent heartbeat expired\n",
+                "SOMER: worker heartbeat expired\n",
             )
             .await;
             let status = {
@@ -2686,24 +2686,24 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiE
     Ok(principal)
 }
 
-fn require_agent(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
+fn require_worker(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let principal = authenticate(state, headers)?;
-    if principal.role != "agent" {
+    if principal.role != "worker" {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "Agent token required",
+            "Worker token required",
         ));
     }
     Ok(principal)
 }
 
-async fn require_agent_job(
+async fn require_worker_job(
     state: &AppState,
     headers: &HeaderMap,
     id: Uuid,
 ) -> Result<Principal, ApiError> {
-    let principal = require_agent(state, headers)?;
+    let principal = require_worker(state, headers)?;
     let worker_id = headers
         .get("x-somer-worker-id")
         .and_then(|value| value.to_str().ok())
@@ -2729,7 +2729,7 @@ fn parse_tokens(value: &str) -> HashMap<String, Principal> {
             let role = parts.next()?.trim();
             let id = parts.next()?.trim();
             let display_name = parts.next().unwrap_or(id).trim();
-            if token.trim().is_empty() || id.is_empty() || !matches!(role, "user" | "agent") {
+            if token.trim().is_empty() || id.is_empty() || !matches!(role, "user" | "worker") {
                 return None;
             }
             Some((
@@ -2848,7 +2848,7 @@ fn validate_job(state: &AppState, request: &SubmitJobRequest) -> Result<(), ApiE
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "unsafe_integrated_executor",
-            "Shell execution requires an isolated agent or explicit SOMER_ALLOW_UNSAFE_INTEGRATED_SHELL=true",
+            "Shell execution requires an isolated worker or explicit SOMER_ALLOW_UNSAFE_INTEGRATED_SHELL=true",
         ));
     }
     if request.source_files.len() > 256
@@ -3075,9 +3075,9 @@ mod tests {
         let app = build_app(AppConfig {
             data_dir: data.path().to_path_buf(),
             biolang_bin: "bl".into(),
-            tokens: "alice=user:alice:Alice;bob=user:bob:Bob;worker=agent:worker:Worker"
+            tokens: "alice=user:alice:Alice;bob=user:bob:Bob;worker=worker:worker:Worker"
                 .to_string(),
-            execution_mode: ExecutionMode::Agent,
+            execution_mode: ExecutionMode::Worker,
             allowed_executors: vec!["biolang".to_string(), "shell".to_string()],
             max_concurrent_jobs: 2,
             default_job_ttl: Some(Duration::from_secs(30 * 86_400)),
@@ -3167,7 +3167,7 @@ mod tests {
         assert_eq!(health.status(), StatusCode::OK);
         let health = json_body(health).await;
         assert_eq!(health["status"], "ok");
-        assert_eq!(health["executionMode"], "agent");
+        assert_eq!(health["executionMode"], "worker");
         assert_eq!(health["queueDepth"], 0);
 
         let response = app
@@ -3238,7 +3238,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_can_lease_and_complete_a_job() {
+    async fn worker_can_lease_and_complete_a_job() {
         let (app, _data) = app().await;
         let submitted = app
             .clone()
@@ -3263,7 +3263,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3276,7 +3276,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/events"),
+                &format!("/v1/worker/jobs/{id}/events"),
                 Some("worker"),
                 Some(json!({ "kind": "output", "stream": "stdout", "data": "leased\n" })),
             ))
@@ -3288,7 +3288,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
                 Some("worker"),
                 Some(json!({ "status": "succeeded", "exitCode": 0 })),
             ))
@@ -3311,7 +3311,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_results_and_artifacts_are_available_to_clients() {
+    async fn worker_results_and_artifacts_are_available_to_clients() {
         let (app, _data) = app().await;
         let submitted = app
             .clone()
@@ -3330,7 +3330,7 @@ mod tests {
         let id = json_body(submitted).await["id"].as_str().unwrap().to_string();
         let lease = app
             .clone()
-            .oneshot(request("POST", "/v1/agent/jobs:lease", Some("worker"), None))
+            .oneshot(request("POST", "/v1/worker/jobs:lease", Some("worker"), None))
             .await
             .expect("lease");
         assert_eq!(lease.status(), StatusCode::OK);
@@ -3339,7 +3339,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/events"),
+                &format!("/v1/worker/jobs/{id}/events"),
                 Some("worker"),
                 Some(json!({
                     "kind": "result",
@@ -3354,7 +3354,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/events"),
+                &format!("/v1/worker/jobs/{id}/events"),
                 Some("worker"),
                 Some(json!({
                     "kind": "result",
@@ -3367,7 +3367,7 @@ mod tests {
 
         let artifact = Request::builder()
             .method("PUT")
-            .uri(format!("/v1/agent/jobs/{id}/artifacts/plots/qc.svg"))
+            .uri(format!("/v1/worker/jobs/{id}/artifacts/plots/qc.svg"))
             .header(header::AUTHORIZATION, "Bearer worker")
             .body(Body::from("<svg></svg>"))
             .expect("artifact request");
@@ -3375,7 +3375,7 @@ mod tests {
         assert_eq!(artifact.status(), StatusCode::CREATED);
         let result_data = Request::builder()
             .method("PUT")
-            .uri(format!("/v1/agent/jobs/{id}/artifacts/results/full.jsonl"))
+            .uri(format!("/v1/worker/jobs/{id}/artifacts/results/full.jsonl"))
             .header(header::AUTHORIZATION, "Bearer worker")
             .body(Body::from(
                 "[{\"kind\":\"string\",\"value\":\"BRCA1\"},{\"kind\":\"integer\",\"value\":8}]\n\
@@ -3455,7 +3455,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leases_only_jobs_supported_by_the_registered_agent() {
+    async fn leases_only_jobs_supported_by_the_registered_worker() {
         let (app, _data) = app().await;
         let shell = app
             .clone()
@@ -3495,7 +3495,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3510,7 +3510,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/register",
+                "/v1/worker/register",
                 Some("worker"),
                 Some(json!({
                     "workerId": "shell-worker",
@@ -3525,7 +3525,7 @@ mod tests {
         assert_eq!(registration.status(), StatusCode::NO_CONTENT);
         let shell_lease = app
             .oneshot(worker(
-                request("POST", "/v1/agent/jobs:lease", Some("worker"), None),
+                request("POST", "/v1/worker/jobs:lease", Some("worker"), None),
                 "shell-worker",
             ))
             .await
@@ -3557,7 +3557,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3566,7 +3566,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
                 Some("worker"),
                 Some(json!({ "status": "succeeded", "exitCode": 0 })),
             ))
@@ -3732,7 +3732,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3775,7 +3775,7 @@ mod tests {
         let lease = app
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3842,7 +3842,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/register",
+                "/v1/worker/register",
                 Some("worker"),
                 Some(json!({
                     "workerId": "alice-worker",
@@ -3858,7 +3858,7 @@ mod tests {
         let lease = app
             .clone()
             .oneshot(worker(
-                request("POST", "/v1/agent/jobs:lease", Some("worker"), None),
+                request("POST", "/v1/worker/jobs:lease", Some("worker"), None),
                 "alice-worker",
             ))
             .await
@@ -3880,7 +3880,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_cancellation_is_durable_and_overrides_a_late_success() {
+    async fn worker_cancellation_is_durable_and_overrides_a_late_success() {
         let (app, _data) = app().await;
         let submitted = app
             .clone()
@@ -3903,7 +3903,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3926,7 +3926,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/heartbeat"),
+                &format!("/v1/worker/jobs/{id}/heartbeat"),
                 Some("worker"),
                 Some(json!({ "workerId": "worker" })),
             ))
@@ -3936,7 +3936,7 @@ mod tests {
         let finished = app
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
                 Some("worker"),
                 Some(json!({ "status": "succeeded", "exitCode": 0 })),
             ))
@@ -3970,7 +3970,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -3979,7 +3979,7 @@ mod tests {
         app.clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
                 Some("worker"),
                 Some(json!({ "status": "failed", "exitCode": 1 })),
             ))
@@ -4018,7 +4018,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                "/v1/agent/jobs:lease",
+                "/v1/worker/jobs:lease",
                 Some("worker"),
                 None,
             ))
@@ -4027,7 +4027,7 @@ mod tests {
         assert_eq!(lease.status(), StatusCode::OK);
         let upload = Request::builder()
             .method("PUT")
-            .uri(format!("/v1/agent/jobs/{id}/artifacts/{path}"))
+            .uri(format!("/v1/worker/jobs/{id}/artifacts/{path}"))
             .header(header::AUTHORIZATION, "Bearer worker")
             .body(Body::from(body))
             .expect("upload request");
@@ -4064,7 +4064,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/events"),
+                &format!("/v1/worker/jobs/{id}/events"),
                 Some("worker"),
                 Some(json!({ "kind": "result", "data": table.to_string() })),
             ))
@@ -4209,7 +4209,7 @@ mod tests {
             data_dir: data.path().to_path_buf(),
             biolang_bin: "bl".into(),
             tokens: "alice=user:alice:Alice".to_string(),
-            execution_mode: ExecutionMode::Agent,
+            execution_mode: ExecutionMode::Worker,
             allowed_executors: vec!["biolang".to_string()],
             max_concurrent_jobs: 1,
             default_job_ttl: None,
@@ -4293,7 +4293,7 @@ mod tests {
                 .clone()
                 .oneshot(request(
                     "POST",
-                    &format!("/v1/agent/jobs/{id}/events"),
+                    &format!("/v1/worker/jobs/{id}/events"),
                     Some("worker"),
                     Some(json!({ "kind": "output", "stream": "stdout", "data": line })),
                 ))
@@ -4305,7 +4305,7 @@ mod tests {
             .clone()
             .oneshot(request(
                 "POST",
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
                 Some("worker"),
                 Some(json!({ "status": "succeeded", "exitCode": 0 })),
             ))
@@ -4454,7 +4454,7 @@ mod tests {
             data_dir: data.path().to_path_buf(),
             biolang_bin: "bl".into(),
             tokens: "alice=user:alice:Alice".to_string(),
-            execution_mode: ExecutionMode::Agent,
+            execution_mode: ExecutionMode::Worker,
             allowed_executors: vec!["biolang".to_string()],
             max_concurrent_jobs: 1,
             default_job_ttl: None,
@@ -4695,7 +4695,7 @@ mod tests {
     }
 
     /// Every endpoint answers as the OpenAPI file says it does. One job goes
-    /// all the way through: inputs, an agent, output and a paged result, an
+    /// all the way through: inputs, a worker, output and a paged result, an
     /// artifact, a retry and a cancel.
     #[tokio::test]
     async fn every_response_matches_the_openapi_file() {
@@ -4759,8 +4759,8 @@ mod tests {
         let job = conforms(&spec, "post", "/v1/jobs", submitted).await;
         let id = job["id"].as_str().unwrap().to_string();
 
-        let lease = call("POST", "/v1/agent/jobs:lease".into(), Some("worker"), None).await;
-        conforms(&spec, "post", "/v1/agent/jobs:lease", lease).await;
+        let lease = call("POST", "/v1/worker/jobs:lease".into(), Some("worker"), None).await;
+        conforms(&spec, "post", "/v1/worker/jobs:lease", lease).await;
         let uploaded = app
             .clone()
             .oneshot(upload_request(
@@ -4784,50 +4784,50 @@ mod tests {
 
         let registered = call(
             "POST",
-            "/v1/agent/register".into(),
+            "/v1/worker/register".into(),
             Some("worker"),
             Some(json!({ "workerId": "worker", "capabilities": { "executors": ["biolang"], "tools": [{ "name": "bl", "version": "1.8.0" }] } })),
         )
         .await;
-        conforms(&spec, "post", "/v1/agent/register", registered).await;
-        let lease = call("POST", "/v1/agent/jobs:lease".into(), Some("worker"), None).await;
-        let lease = conforms(&spec, "post", "/v1/agent/jobs:lease", lease).await;
+        conforms(&spec, "post", "/v1/worker/register", registered).await;
+        let lease = call("POST", "/v1/worker/jobs:lease".into(), Some("worker"), None).await;
+        let lease = conforms(&spec, "post", "/v1/worker/jobs:lease", lease).await;
         assert_eq!(lease["job"]["job"]["id"], id.as_str());
         let input = app
             .clone()
             .oneshot(request(
                 "GET",
-                &format!("/v1/agent/jobs/{id}/inputs/data/sample.fa"),
+                &format!("/v1/worker/jobs/{id}/inputs/data/sample.fa"),
                 Some("worker"),
                 None,
             ))
             .await
             .unwrap();
-        conforms(&spec, "get", "/v1/agent/jobs/{id}/inputs/{name}", input).await;
+        conforms(&spec, "get", "/v1/worker/jobs/{id}/inputs/{name}", input).await;
         let beat = call(
             "POST",
-            format!("/v1/agent/jobs/{id}/heartbeat"),
+            format!("/v1/worker/jobs/{id}/heartbeat"),
             Some("worker"),
             Some(json!({})),
         )
         .await;
-        conforms(&spec, "post", "/v1/agent/jobs/{id}/heartbeat", beat).await;
+        conforms(&spec, "post", "/v1/worker/jobs/{id}/heartbeat", beat).await;
         for event in [
             json!({ "kind": "output", "stream": "stdout", "data": "working\n" }),
             json!({ "kind": "result", "data": "{\"kind\":\"table\",\"columns\":[\"gene\",\"count\"],\"rows\":[[{\"kind\":\"string\",\"value\":\"TP53\"},{\"kind\":\"integer\",\"value\":4}]],\"totalRows\":2,\"truncated\":true,\"dataRef\":\"results/full.jsonl\",\"encoding\":\"jsonl\"}" }),
         ] {
             let sent = call(
                 "POST",
-                format!("/v1/agent/jobs/{id}/events"),
+                format!("/v1/worker/jobs/{id}/events"),
                 Some("worker"),
                 Some(event),
             )
             .await;
-            conforms(&spec, "post", "/v1/agent/jobs/{id}/events", sent).await;
+            conforms(&spec, "post", "/v1/worker/jobs/{id}/events", sent).await;
         }
         let artifact = Request::builder()
             .method("PUT")
-            .uri(format!("/v1/agent/jobs/{id}/artifacts/results/full.jsonl"))
+            .uri(format!("/v1/worker/jobs/{id}/artifacts/results/full.jsonl"))
             .header(header::AUTHORIZATION, "Bearer worker")
             .body(Body::from(
                 "[{\"kind\":\"string\",\"value\":\"TP53\"},{\"kind\":\"integer\",\"value\":4}]\n[{\"kind\":\"string\",\"value\":\"EGFR\"},{\"kind\":\"integer\",\"value\":12}]\n",
@@ -4837,18 +4837,18 @@ mod tests {
         conforms(
             &spec,
             "put",
-            "/v1/agent/jobs/{id}/artifacts/{name}",
+            "/v1/worker/jobs/{id}/artifacts/{name}",
             artifact,
         )
         .await;
         let finished = call(
             "POST",
-            format!("/v1/agent/jobs/{id}/finish"),
+            format!("/v1/worker/jobs/{id}/finish"),
             Some("worker"),
             Some(json!({ "status": "failed", "exitCode": 1 })),
         )
         .await;
-        conforms(&spec, "post", "/v1/agent/jobs/{id}/finish", finished).await;
+        conforms(&spec, "post", "/v1/worker/jobs/{id}/finish", finished).await;
 
         let job = conforms(
             &spec,

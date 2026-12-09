@@ -10,8 +10,8 @@ use anyhow::Context;
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url};
 use somer_protocol::{
-    AgentCapabilities, AgentEventRequest, AgentFinishRequest, AgentHeartbeatRequest,
-    AgentHeartbeatResponse, AgentLease, AgentRegistrationRequest, JobStatus, LeasedJob,
+    JobStatus, LeasedJob, WorkerCapabilities, WorkerEventRequest, WorkerFinishRequest,
+    WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerLease, WorkerRegistrationRequest,
 };
 use tokio::{
     fs,
@@ -31,13 +31,13 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "somer_agent=info".into()),
+                .unwrap_or_else(|_| "somer_worker=info".into()),
         )
         .init();
 
     let server = env::var("SOMER_SERVER").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
-    let token = env::var("SOMER_AGENT_TOKEN").context(
-        "SOMER_AGENT_TOKEN is required: an agent token from SOMER_TOKENS, or the one the server \
+    let token = env::var("SOMER_WORKER_TOKEN").context(
+        "SOMER_WORKER_TOKEN is required: a worker token from SOMER_TOKENS, or the one the server \
          prints when started with SOMER_DEV_MODE=true",
     )?;
     let worker_id = env::var("SOMER_WORKER_ID").unwrap_or_else(|_| hostname());
@@ -48,14 +48,14 @@ async fn main() -> anyhow::Result<()> {
     let owner_ids = configured_owner_ids();
     let work_root = env::var_os("SOMER_WORK_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("somer-agent"));
+        .unwrap_or_else(|| env::temp_dir().join("somer-worker"));
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(60))
         .build()
         .context("cannot build HTTP client")?;
     info!(
-        "agent {worker_id} polling {server} with executors {}",
+        "worker {worker_id} polling {server} with executors {}",
         executors.join(",")
     );
 
@@ -63,18 +63,18 @@ async fn main() -> anyhow::Result<()> {
     loop {
         if Instant::now() >= next_registration {
             next_registration =
-                match register_agent(&client, &server, &token, &worker_id, &executors, &owner_ids)
+                match register_worker(&client, &server, &token, &worker_id, &executors, &owner_ids)
                     .await
                 {
                     Ok(()) => Instant::now() + Duration::from_secs(60),
                     Err(error) => {
-                        warn!("agent registration failed: {error:#}");
+                        warn!("worker registration failed: {error:#}");
                         Instant::now() + Duration::from_secs(5)
                     }
                 };
         }
         let response = match client
-            .post(format!("{server}/v1/agent/jobs:lease"))
+            .post(format!("{server}/v1/worker/jobs:lease"))
             .bearer_auth(&token)
             .header("x-somer-worker-id", &worker_id)
             .send()
@@ -101,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
             sleep(POLL_INTERVAL).await;
             continue;
         }
-        let lease: AgentLease = match response.json().await {
+        let lease: WorkerLease = match response.json().await {
             Ok(lease) => lease,
             Err(error) => {
                 error!("invalid lease response: {error}");
@@ -119,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .await
         {
-            error!("job {id} failed in agent: {error:#}");
+            error!("job {id} failed in worker: {error:#}");
             let _ = finish_job(
                 &client,
                 &server,
@@ -134,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn register_agent(
+async fn register_worker(
     client: &Client,
     server: &str,
     token: &str,
@@ -143,11 +143,11 @@ async fn register_agent(
     owner_ids: &[String],
 ) -> anyhow::Result<()> {
     client
-        .post(format!("{server}/v1/agent/register"))
+        .post(format!("{server}/v1/worker/register"))
         .bearer_auth(token)
-        .json(&AgentRegistrationRequest {
+        .json(&WorkerRegistrationRequest {
             worker_id: worker_id.to_string(),
-            capabilities: AgentCapabilities {
+            capabilities: WorkerCapabilities {
                 executors: executors.to_vec(),
                 tools: Vec::new(),
                 owner_ids: owner_ids.to_vec(),
@@ -175,7 +175,7 @@ async fn execute(
     if fs::try_exists(&root).await.unwrap_or(false) {
         fs::remove_dir_all(&root).await.with_context(|| {
             format!(
-                "cannot remove stale agent work directory {}",
+                "cannot remove stale worker work directory {}",
                 root.display()
             )
         })?;
@@ -184,7 +184,7 @@ async fn execute(
     let result = execute_in_root(client, server, token, worker_id, biolang, &root, leased).await;
     if let Err(error) = fs::remove_dir_all(&root).await {
         warn!(
-            "cannot clean agent work directory {}: {error}",
+            "cannot clean worker work directory {}: {error}",
             root.display()
         );
     }
@@ -224,7 +224,7 @@ async fn execute_in_root(
                 .as_deref()
                 .context("shell lease has no command")?,
         ),
-        executor => anyhow::bail!("unsupported executor leased to agent: {executor}"),
+        executor => anyhow::bail!("unsupported executor leased to worker: {executor}"),
     };
     command
         .current_dir(root)
@@ -357,7 +357,7 @@ where
                             &token,
                             &worker_id,
                             id,
-                            AgentEventRequest {
+                            WorkerEventRequest {
                                 kind: "output".to_string(),
                                 stream: event
                                     .get("stream")
@@ -382,7 +382,7 @@ where
                                 &token,
                                 &worker_id,
                                 id,
-                                AgentEventRequest {
+                                WorkerEventRequest {
                                     kind: "result".to_string(),
                                     stream: None,
                                     data: value.to_string(),
@@ -398,7 +398,7 @@ where
                             &token,
                             &worker_id,
                             id,
-                            AgentEventRequest {
+                            WorkerEventRequest {
                                 kind: "output".to_string(),
                                 stream: Some("stderr".to_string()),
                                 data: format!(
@@ -422,7 +422,7 @@ where
                 &token,
                 &worker_id,
                 id,
-                AgentEventRequest {
+                WorkerEventRequest {
                     kind: "output".to_string(),
                     stream: Some(stream.to_string()),
                     data: format!("{line}\n"),
@@ -445,7 +445,7 @@ where
             &token,
             &worker_id,
             id,
-            AgentEventRequest {
+            WorkerEventRequest {
                 kind: "output".to_string(),
                 stream: Some(stream.to_string()),
                 data: String::from_utf8_lossy(&buffer[..read]).into_owned(),
@@ -481,7 +481,7 @@ async fn upload_artifacts(
             {
                 continue;
             }
-            let mut url = Url::parse(&format!("{server}/v1/agent/jobs/{id}/artifacts/"))?;
+            let mut url = Url::parse(&format!("{server}/v1/worker/jobs/{id}/artifacts/"))?;
             url.path_segments_mut()
                 .map_err(|_| anyhow::anyhow!("SOMER server URL cannot contain an opaque path"))?
                 .extend(relative.components().filter_map(|component| match component {
@@ -508,12 +508,12 @@ async fn post_event(
     token: &str,
     worker_id: &str,
     id: uuid::Uuid,
-    event: AgentEventRequest,
+    event: WorkerEventRequest,
 ) -> anyhow::Result<()> {
     let mut last_error = None;
     for attempt in 1..=3 {
         match client
-            .post(format!("{server}/v1/agent/jobs/{id}/events"))
+            .post(format!("{server}/v1/worker/jobs/{id}/events"))
             .bearer_auth(token)
             .header("x-somer-worker-id", worker_id)
             .json(&event)
@@ -543,16 +543,16 @@ async fn heartbeat_loop(
     loop {
         let heartbeat = async {
             client
-                .post(format!("{server}/v1/agent/jobs/{id}/heartbeat"))
+                .post(format!("{server}/v1/worker/jobs/{id}/heartbeat"))
                 .bearer_auth(&token)
                 .header("x-somer-worker-id", &worker_id)
-                .json(&AgentHeartbeatRequest {
+                .json(&WorkerHeartbeatRequest {
                     worker_id: Some(worker_id.clone()),
                 })
                 .send()
                 .await
                 .and_then(reqwest::Response::error_for_status)?
-                .json::<AgentHeartbeatResponse>()
+                .json::<WorkerHeartbeatResponse>()
                 .await
         };
         tokio::select! {
@@ -597,7 +597,10 @@ async fn download_inputs(
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).await?;
         }
-        let mut url = Url::parse(&format!("{server}/v1/agent/jobs/{}/inputs/", leased.job.id))?;
+        let mut url = Url::parse(&format!(
+            "{server}/v1/worker/jobs/{}/inputs/",
+            leased.job.id
+        ))?;
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("SOMER server URL cannot contain an opaque path"))?
             .extend(
@@ -647,11 +650,11 @@ async fn finish_job(
     status: JobStatus,
     exit_code: Option<i32>,
 ) -> anyhow::Result<()> {
-    let request = AgentFinishRequest { status, exit_code };
+    let request = WorkerFinishRequest { status, exit_code };
     let mut last_error = None;
     for attempt in 1..=3 {
         match client
-            .post(format!("{server}/v1/agent/jobs/{id}/finish"))
+            .post(format!("{server}/v1/worker/jobs/{id}/finish"))
             .bearer_auth(token)
             .header("x-somer-worker-id", worker_id)
             .json(&request)
@@ -759,5 +762,5 @@ fn configured_owner_ids() -> Vec<String> {
 fn hostname() -> String {
     env::var("COMPUTERNAME")
         .or_else(|_| env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "somer-agent".to_string())
+        .unwrap_or_else(|_| "somer-worker".to_string())
 }

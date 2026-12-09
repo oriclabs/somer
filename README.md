@@ -17,9 +17,8 @@ retention cleanup, and graceful executor draining.
 ## Components
 
 - `somer-server`: versioned HTTP API and durable job store.
-- Integrated worker: default single-machine execution, suitable for a desktop or lab server.
-- `somer-agent`: optional remote worker for jobs that must survive a client closing.
-  An "agent" in SOMER is this worker program, not an AI agent.
+- Integrated execution: by default the server runs jobs itself, suitable for a desktop or lab server.
+- `somer-worker`: optional remote worker for jobs that must survive a client closing.
 - `somer-mcp`: lets an AI assistant submit jobs and read their results, over
   the Model Context Protocol.
 - `somer-protocol`: shared Rust request and response models.
@@ -40,9 +39,9 @@ cargo run -p somer-server
 ```
 
 The API listens on `http://127.0.0.1:8787`. In dev mode, with no
-`SOMER_TOKENS`, the server makes a new user token and agent token each time it
+`SOMER_TOKENS`, the server makes a new user token and worker token each time it
 starts and logs them: use the user token in local Desktop or Studio connection
-settings, and the agent token as `SOMER_AGENT_TOKEN` for `somer-agent`. Set
+settings, and the worker token as `SOMER_WORKER_TOKEN` for `somer-worker`. Set
 `SOMER_TOKENS` to strong random tokens in any shared environment, and terminate
 TLS at a trusted reverse proxy.
 
@@ -62,17 +61,17 @@ $env:SOMER_MAX_CONCURRENT_JOBS = "4"
 $env:SOMER_ALLOW_UNSAFE_INTEGRATED_SHELL = "true"
 ```
 
-The shell executor runs with the server or agent account's operating-system
+The shell executor runs with the server or worker account's operating-system
 permissions. Do not enable it on a shared host without OS or container
 isolation.
 
-## Run with a separate agent
+## Run with a separate worker
 
-Start the server with agent scheduling:
+Start the server with worker scheduling:
 
 ```powershell
-$env:SOMER_EXECUTION_MODE = "agent"
-$env:SOMER_TOKENS = "user-token=user:researcher:Researcher;agent-token=agent:lab-worker:Lab Worker"
+$env:SOMER_EXECUTION_MODE = "worker"
+$env:SOMER_TOKENS = "user-token=user:researcher:Researcher;worker-token=worker:lab-worker:Lab Worker"
 cargo run -p somer-server
 ```
 
@@ -80,17 +79,17 @@ Then start a worker on the execution machine:
 
 ```powershell
 $env:SOMER_SERVER = "https://somer.example.org"
-$env:SOMER_AGENT_TOKEN = "agent-token"
+$env:SOMER_WORKER_TOKEN = "worker-token"
 $env:SOMER_BIOLANG_BIN = "C:\tools\bl.exe"
 $env:SOMER_EXECUTORS = "biolang"
-cargo run -p somer-agent
+cargo run -p somer-worker
 ```
 
-Agents register executor capabilities, stream output while jobs run, heartbeat
+Workers register executor capabilities, stream output while jobs run, heartbeat
 active leases, and remove their temporary work directory after completion.
 Set `SOMER_EXECUTORS=biolang,shell` only on workers intended to run allowlisted
 shell jobs. Set `SOMER_OWNER_IDS=researcher-a,researcher-b` to restrict an
-agent to those job owners and `SOMER_WORK_ROOT` to a dedicated execution
+worker to those job owners and `SOMER_WORK_ROOT` to a dedicated execution
 volume. Work directories are partitioned by an opaque owner identifier.
 
 Large inputs are declared in `inputFiles`, uploaded in byte ranges to
@@ -101,7 +100,7 @@ leased until every file matches its declared size and optional SHA-256.
 Configure lifecycle behavior with `SOMER_JOB_TTL_DAYS` (default 30),
 `SOMER_CLEANUP_INTERVAL_SECONDS`, and `SOMER_SHUTDOWN_TIMEOUT_SECONDS`.
 
-The integrated worker and agent share the same user-facing API. Scheduler,
+Jobs the server runs itself and jobs a worker runs share the same user-facing API. Scheduler,
 container, Galaxy, and Nextflow adapters should implement the same internal
 executor boundary without changing Desktop or Studio.
 

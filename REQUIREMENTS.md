@@ -42,7 +42,7 @@ SOMER API and do not depend on server implementation details.
 - **Done:** Bearer-token authentication.
 - **Done:** Server-derived user identity; requests cannot supply `userId`.
 - **Done:** Job, event, cancellation, and artifact access scoped to the owner.
-- **Done:** Separate user and agent roles.
+- **Done:** Separate user and worker roles.
 - **Done:** No implicit development credentials unless explicitly enabled.
 - **Next:** OIDC/OAuth 2.1 access-token validation.
 - **Next:** Configurable CORS allowlist instead of permissive development CORS.
@@ -57,18 +57,18 @@ SOMER API and do not depend on server implementation details.
 - **Done:** `staging -> queued -> running -> succeeded | failed | cancelled`.
 - **Done:** Durable per-job metadata and event history.
 - **Done:** Integrated worker execution.
-- **Done:** Optional remote agent leasing and completion reporting.
+- **Done:** Optional remote worker leasing and completion reporting.
 - **Done:** Integrated process cancellation.
 - **Done:** Interrupted running jobs fail explicitly after server restart.
 - **Done:** Standard, high-memory, and GPU resource profile requests.
-- **Done:** Incremental stdout and stderr streaming for integrated and agent jobs.
-- **Done:** Agent heartbeat, capability registration, lease timeout, and orphan failure.
+- **Done:** Incremental stdout and stderr streaming for integrated and worker jobs.
+- **Done:** Worker heartbeat, capability registration, lease timeout, and orphan failure.
 - **Done:** Lease renewal, heartbeat expiry, and retryable orphan attempt creation.
 - **Done:** Retry policy with linked, durable attempt records.
 - **Done:** Queue priority and dependency-aware scheduling.
 - **Next:** Retry-safe failure categories, quotas, and per-user concurrency.
 - **Next:** Job timeout and resource enforcement.
-- **Done:** Durable cancellation delivery to agents through heartbeat responses.
+- **Done:** Durable cancellation delivery to workers through heartbeat responses.
 - **Done:** Job dependencies.
 - **Later:** Arrays, workflows, schedules, and recurring jobs.
 
@@ -99,11 +99,11 @@ SOMER API and do not depend on server implementation details.
 ### Executors and Infrastructure
 
 - **Done:** Native BioLang executor.
-- **Done:** Integrated and separate-agent deployment modes.
+- **Done:** Integrated and separate-worker deployment modes.
 - **Next:** Process isolation and configurable filesystem/network policy.
 - **Next:** Container executor with image allowlists and resource limits.
 - **Done:** Worker executor/tool capability registration and executor-aware scheduling.
-- **Done:** Agent owner allowlists and opaque per-owner work directories.
+- **Done:** Worker owner allowlists and opaque per-owner work directories.
 - **Next:** Enforced OS-account or container boundary for hostile multi-user code.
 - **Next:** Profile-aware scheduling against measured worker resources.
 - **Later:** Slurm adapter.
@@ -129,13 +129,13 @@ SOMER API and do not depend on server implementation details.
 
 - **Done:** Authentication-required route coverage.
 - **Done:** Cross-user isolation coverage.
-- **Done:** Agent lease, output, and completion coverage.
+- **Done:** Worker lease, output, and completion coverage.
 - **Done:** Live Studio-to-SOMER-to-BioLang execution validation.
 - **Done:** TypeScript client compilation and browser-copy synchronization check.
 - **Done:** Integrated execution, cancellation-race, input staging, dependency,
   priority, tenant lease, retry-chain, and recursive artifact tests.
 - **Next:** Restart and SSE disconnect/reconnect tests.
-- **Next:** Agent lease expiry and duplicate-report tests.
+- **Next:** Worker lease expiry and duplicate-report tests.
 - **Next:** API contract tests generated from OpenAPI.
 - **Next:** Load, soak, fault-injection, and security tests.
 
@@ -146,7 +146,7 @@ The next SOMER milestone is complete when:
 1. OIDC-authenticated users can submit and reconnect to jobs.
 2. Inputs can be uploaded or referenced without embedding large files in JSON.
 3. Output streams incrementally and artifacts preserve nested paths and metadata.
-4. Agent leases recover safely after worker or server failure.
+4. Worker leases recover safely after worker or server failure.
 5. PostgreSQL, object storage, and a durable queue support multiple instances.
 6. Jobs run in an isolated process or container with enforced resource limits.
 7. Metrics, audit events, backups, migrations, and signed deployment artifacts exist.

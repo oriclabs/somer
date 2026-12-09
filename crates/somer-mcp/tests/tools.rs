@@ -1,5 +1,5 @@
 //! The MCP tools against a real SOMER server on a local port. The test plays
-//! the worker (an agent-mode server), so no BioLang is needed.
+//! the worker (a worker-mode server), so no BioLang is needed.
 
 use std::time::Duration;
 
@@ -20,8 +20,8 @@ async fn lab() -> Lab {
     let app = build_app(AppConfig {
         data_dir: data.path().to_path_buf(),
         biolang_bin: "bl".into(),
-        tokens: "alice=user:alice:Alice;bob=user:bob:Bob;worker=agent:worker:Worker".to_string(),
-        execution_mode: ExecutionMode::Agent,
+        tokens: "alice=user:alice:Alice;bob=user:bob:Bob;worker=worker:worker:Worker".to_string(),
+        execution_mode: ExecutionMode::Worker,
         allowed_executors: vec!["biolang".to_string(), "shell".to_string()],
         max_concurrent_jobs: 1,
         default_job_ttl: None,
@@ -53,7 +53,7 @@ impl Lab {
     /// table, a text file and a binary file, then success.
     async fn work(&self) -> String {
         let lease: Value = self
-            .worker(reqwest::Method::POST, "/v1/agent/jobs:lease")
+            .worker(reqwest::Method::POST, "/v1/worker/jobs:lease")
             .await
             .send()
             .await
@@ -72,7 +72,7 @@ impl Lab {
             let sent = self
                 .worker(
                     reqwest::Method::POST,
-                    &format!("/v1/agent/jobs/{id}/events"),
+                    &format!("/v1/worker/jobs/{id}/events"),
                 )
                 .await
                 .json(&event)
@@ -88,7 +88,7 @@ impl Lab {
             let sent = self
                 .worker(
                     reqwest::Method::PUT,
-                    &format!("/v1/agent/jobs/{id}/artifacts/{name}"),
+                    &format!("/v1/worker/jobs/{id}/artifacts/{name}"),
                 )
                 .await
                 .body(body)
@@ -100,7 +100,7 @@ impl Lab {
         let finished = self
             .worker(
                 reqwest::Method::POST,
-                &format!("/v1/agent/jobs/{id}/finish"),
+                &format!("/v1/worker/jobs/{id}/finish"),
             )
             .await
             .json(&json!({ "status": "succeeded", "exitCode": 0 }))
@@ -354,7 +354,7 @@ async fn inputs_are_uploaded_from_inside_the_root_only() {
     );
     let id = job["id"].as_str().unwrap();
     let lease: Value = lab
-        .worker(reqwest::Method::POST, "/v1/agent/jobs:lease")
+        .worker(reqwest::Method::POST, "/v1/worker/jobs:lease")
         .await
         .send()
         .await
@@ -366,7 +366,7 @@ async fn inputs_are_uploaded_from_inside_the_root_only() {
     let input = lab
         .worker(
             reqwest::Method::GET,
-            &format!("/v1/agent/jobs/{id}/inputs/data/reads.fa"),
+            &format!("/v1/worker/jobs/{id}/inputs/data/reads.fa"),
         )
         .await
         .send()

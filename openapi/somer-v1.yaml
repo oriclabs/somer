@@ -19,7 +19,7 @@ tags:
   - name: Artifacts
     description: Files a job wrote.
   - name: Workers
-    description: Called by somer-agent, the program that runs jobs on another computer, with an agent token. Clients and AI assistants do not call these; they use the endpoints above.
+    description: Called by somer-worker, the program that runs jobs on another computer, with a worker token. Clients and AI assistants do not call these; they use the endpoints above.
 paths:
   /healthz:
     get:
@@ -300,33 +300,33 @@ paths:
           description: Requested artifact byte range
           content:
             application/octet-stream: {}
-  /v1/agent/register:
+  /v1/worker/register:
     post:
-      summary: Tell the server what this agent can run
+      summary: Tell the server what this worker can run
       tags: [Workers]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AgentRegistration"
+              $ref: "#/components/schemas/WorkerRegistration"
       responses:
         "204":
-          description: Agent capabilities registered
-  /v1/agent/jobs:lease:
+          description: Worker capabilities registered
+  /v1/worker/jobs:lease:
     post:
-      summary: Take the next job this agent can run
+      summary: Take the next job this worker can run
       tags: [Workers]
       responses:
         "200":
-          description: Oldest queued job supported by the registered agent
+          description: Oldest queued job supported by the registered worker
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AgentLease"
+                $ref: "#/components/schemas/WorkerLease"
         "204":
           description: No compatible job is queued
-  /v1/agent/jobs/{id}/heartbeat:
+  /v1/worker/jobs/{id}/heartbeat:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
@@ -337,15 +337,15 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AgentHeartbeat"
+              $ref: "#/components/schemas/WorkerHeartbeat"
       responses:
         "200":
           description: Lease heartbeat recorded and durable cancellation state returned
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AgentHeartbeatResponse"
-  /v1/agent/jobs/{id}/events:
+                $ref: "#/components/schemas/WorkerHeartbeatResponse"
+  /v1/worker/jobs/{id}/events:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
@@ -356,11 +356,11 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AgentEvent"
+              $ref: "#/components/schemas/WorkerEvent"
       responses:
         "204":
           description: Output or a result from the job, recorded for its owner
-  /v1/agent/jobs/{id}/finish:
+  /v1/worker/jobs/{id}/finish:
     parameters:
       - $ref: "#/components/parameters/JobId"
     post:
@@ -371,7 +371,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AgentFinish"
+              $ref: "#/components/schemas/WorkerFinish"
       responses:
         "200":
           description: The job, now finished
@@ -379,7 +379,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Job"
-  /v1/agent/jobs/{id}/inputs/{name}:
+  /v1/worker/jobs/{id}/inputs/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
       - in: path
@@ -395,7 +395,7 @@ paths:
           description: Streaming staged input for the worker holding the lease
           content:
             application/octet-stream: {}
-  /v1/agent/jobs/{id}/artifacts/{name}:
+  /v1/worker/jobs/{id}/artifacts/{name}:
     parameters:
       - $ref: "#/components/parameters/JobId"
       - in: path
@@ -576,7 +576,7 @@ components:
     JobStatus:
       type: string
       enum: [staging, queued, running, succeeded, failed, cancelled]
-    AgentRegistration:
+    WorkerRegistration:
       type: object
       required: [workerId, capabilities]
       properties:
@@ -604,16 +604,16 @@ components:
                     type: string
             ownerIds:
               type: array
-              description: User IDs this agent is allowed to execute for. Empty means unrestricted.
+              description: User IDs this worker is allowed to execute for. Empty means unrestricted.
               items:
                 type: string
-    AgentHeartbeat:
+    WorkerHeartbeat:
       type: object
       properties:
         workerId:
           type: string
-          description: The worker holding the lease. Defaults to the agent's own identity.
-    AgentEvent:
+          description: The worker holding the lease. Defaults to the worker's own identity.
+    WorkerEvent:
       type: object
       required: [kind, data]
       properties:
@@ -626,7 +626,7 @@ components:
           description: Which stream an output event came from.
         data:
           type: string
-    AgentFinish:
+    WorkerFinish:
       type: object
       required: [status]
       properties:
@@ -661,7 +661,7 @@ components:
           type: [integer, "null"]
     ExecutionMode:
       type: string
-      enum: [integrated, agent]
+      enum: [integrated, worker]
     Health:
       type: object
       required: [status, version, executionMode, queueDepth, runningJobs, uptimeSeconds]
@@ -809,7 +809,7 @@ components:
           type: boolean
         workerId:
           type: [string, "null"]
-          description: The agent running or that ran the job.
+          description: The worker running or that ran the job.
         lastHeartbeat:
           type: [string, "null"]
           format: date-time
@@ -894,7 +894,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Artifact"
-    AgentLease:
+    WorkerLease:
       type: object
       required: [job]
       properties:
@@ -926,7 +926,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InputFile"
-    AgentHeartbeatResponse:
+    WorkerHeartbeatResponse:
       type: object
       required: [cancelRequested]
       properties:
