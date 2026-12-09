@@ -1,0 +1,451 @@
+openapi: 3.1.0
+info:
+  title: SOMER API
+  version: 0.1.3
+  description: Scalable Omics Management and Execution Runtime API.
+servers:
+  - url: http://127.0.0.1:8787
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      security: []
+      responses:
+        "200":
+          description: Health, queue depth, running jobs, mode, version, and uptime
+  /v1/service-info:
+    get:
+      security: []
+      responses:
+        "200":
+          description: Service metadata and capabilities
+  /v1/me:
+    get:
+      responses:
+        "200":
+          description: Identity derived from the bearer token
+  /v1/resource-profiles:
+    get:
+      responses:
+        "200":
+          description: Available execution resource profiles
+  /v1/jobs:
+    get:
+      parameters:
+        - in: query
+          name: status
+          schema:
+            $ref: "#/components/schemas/JobStatus"
+        - in: query
+          name: tag
+          schema:
+            type: string
+          description: Tag key, key=value, or key:value.
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: Jobs owned by the authenticated user
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitJob"
+      responses:
+        "202":
+          description: Job accepted
+  /v1/jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    get:
+      responses:
+        "200":
+          description: Job state, stdout, and stderr
+        "404":
+          description: Missing job or job owned by another user
+  /v1/jobs/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    get:
+      responses:
+        "200":
+          description: Server-sent lifecycle and output events
+          content:
+            text/event-stream: {}
+  /v1/jobs/{id}/results/{index}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - in: path
+        name: index
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+      - in: query
+        name: search
+        schema:
+          type: string
+      - in: query
+        name: sortColumn
+        schema:
+          type: integer
+          minimum: 0
+      - in: query
+        name: descending
+        schema:
+          type: boolean
+    get:
+      responses:
+        "200":
+          description: Bounded server-side page of a tabular structured result
+  /v1/jobs/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      responses:
+        "200":
+          description: Cancellation requested, cancelled, or already-terminal job
+  /v1/jobs/{id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      responses:
+        "202":
+          description: A linked retry attempt
+  /v1/jobs/{id}/inputs/{name}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+        description: Safe relative path declared in inputFiles.
+    put:
+      parameters:
+        - in: header
+          name: Content-Range
+          required: true
+          schema:
+            type: string
+          example: bytes 0-1048575/7340032
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        "200":
+          description: Current resumable upload offset
+  /v1/jobs/{id}/inputs:complete:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      responses:
+        "200":
+          description: All declared inputs passed size and checksum validation; job queued
+  /v1/jobs/{id}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    get:
+      responses:
+        "200":
+          description: Files produced by the job, including media type and checksums where available
+  /v1/jobs/{id}/artifacts/{name}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    get:
+      parameters:
+        - in: header
+          name: Range
+          schema:
+            type: string
+          example: bytes=0-1048575
+      responses:
+        "200":
+          description: Authenticated streaming artifact download
+        "206":
+          description: Requested artifact byte range
+          content:
+            application/octet-stream: {}
+  /v1/agent/register:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentRegistration"
+      responses:
+        "204":
+          description: Agent capabilities registered
+  /v1/agent/jobs:lease:
+    post:
+      responses:
+        "200":
+          description: Oldest queued job supported by the registered agent
+        "204":
+          description: No compatible job is queued
+  /v1/agent/jobs/{id}/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      responses:
+        "200":
+          description: Lease heartbeat recorded and durable cancellation state returned
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelRequested]
+                properties:
+                  cancelRequested:
+                    type: boolean
+  /v1/agent/jobs/{id}/inputs/{name}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    get:
+      responses:
+        "200":
+          description: Streaming staged input for the worker holding the lease
+          content:
+            application/octet-stream: {}
+  /v1/agent/jobs/{id}/artifacts/{name}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    put:
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        "201":
+          description: Artifact uploaded by the worker holding the lease
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    JobId:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    SubmitJob:
+      type: object
+      required: [name, entrypoint]
+      properties:
+        executor:
+          type: string
+          enum: [biolang, shell]
+          default: biolang
+        name:
+          type: string
+        entrypoint:
+          type: string
+          description: Relative entrypoint path. BioLang entrypoints must end in .bl.
+        source:
+          type: string
+          description: Primary BioLang source. Required for biolang unless sourceFiles contains the entrypoint.
+        command:
+          type: string
+          description: Shell command. Required for the shell executor.
+        environment:
+          type: object
+          additionalProperties:
+            type: string
+        sourceFiles:
+          type: array
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/SourceFile"
+        inputFiles:
+          type: array
+          maxItems: 1024
+          items:
+            $ref: "#/components/schemas/InputFile"
+        priority:
+          type: integer
+          minimum: -100
+          maximum: 100
+          default: 0
+        tags:
+          type: object
+          maxProperties: 32
+          additionalProperties:
+            type: string
+        dependsOn:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            format: uuid
+        retryPolicy:
+          $ref: "#/components/schemas/RetryPolicy"
+        retentionDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
+        runtimeVersion:
+          type: string
+        resources:
+          type: object
+          properties:
+            profile:
+              type: string
+              default: standard
+    SourceFile:
+      type: object
+      required: [path, content]
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+    InputFile:
+      type: object
+      required: [path, size]
+      properties:
+        path:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        sha256:
+          type: string
+          pattern: "^[A-Fa-f0-9]{64}$"
+    RetryPolicy:
+      type: object
+      properties:
+        maxAttempts:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 1
+        backoffSeconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          default: 5
+    StructuredResult:
+      type: object
+      required: [kind]
+      description: Versioned BioLang result payload such as a scalar, record, table, matrix, or SVG plot.
+      properties:
+        kind:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        value: {}
+        format:
+          type: string
+        data:
+          type: string
+        columns:
+          type: array
+          items:
+            type: string
+        rows:
+          type: array
+          items:
+            type: array
+            items: {}
+        dataRef:
+          type: string
+          description: Relative artifact path containing the complete result when the inline rows are a preview.
+        encoding:
+          type: string
+          enum: [jsonl]
+        totalRows:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+    Artifact:
+      type: object
+      required: [name, size, downloadUrl]
+      properties:
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+        downloadUrl:
+          type: string
+        mediaType:
+          type: string
+        sha256:
+          type: string
+    JobStatus:
+      type: string
+      enum: [staging, queued, running, succeeded, failed, cancelled]
+    AgentRegistration:
+      type: object
+      required: [workerId, capabilities]
+      properties:
+        workerId:
+          type: string
+        capabilities:
+          type: object
+          required: [executors, tools]
+          properties:
+            executors:
+              type: array
+              items:
+                type: string
+            tools:
+              type: array
+              items:
+                type: object
+                required: [name, version]
+                properties:
+                  name:
+                    type: string
+                  version:
+                    type: string
+                  path:
+                    type: string
+            ownerIds:
+              type: array
+              description: User IDs this agent is allowed to execute for. Empty means unrestricted.
+              items:
+                type: string
