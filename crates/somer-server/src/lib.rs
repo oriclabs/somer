@@ -110,7 +110,13 @@ struct InnerState {
     started_at: Instant,
     accepting: AtomicBool,
     state_changed: Notify,
+    /// Each job's artifact checksums, by name, from its last listing.
+    artifact_checksums: Mutex<HashMap<Uuid, KnownChecksums>>,
 }
+
+/// An artifact's SHA-256, with the size and modification time it had when
+/// hashed: while those are unchanged, the file is not read again.
+type KnownChecksums = HashMap<String, (u64, Option<std::time::SystemTime>, String)>;
 
 #[derive(Clone)]
 struct AppState(Arc<InnerState>);
@@ -193,6 +199,7 @@ pub async fn build_app_with_handle(config: AppConfig) -> anyhow::Result<(Router,
         started_at: Instant::now(),
         accepting: AtomicBool::new(true),
         state_changed: Notify::new(),
+        artifact_checksums: Mutex::new(HashMap::new()),
     }));
     tokio::spawn(recover_stale_leases(state.clone()));
     tokio::spawn(cleanup_expired_jobs(state.clone()));
@@ -635,6 +642,68 @@ fn compare_result_rows(
     }
 }
 
+/// The first `keep` rows of a result in sort order, read one at a time
+/// without holding them all: rows are added until there are twice as many
+/// as needed, then sorted and cut back. Ties keep the order rows were read
+/// in, as a stable sort of every row would.
+struct TopRows {
+    column: usize,
+    descending: bool,
+    keep: usize,
+    rows: Vec<(usize, serde_json::Value)>,
+    read: usize,
+}
+
+impl TopRows {
+    fn new(column: usize, descending: bool, keep: usize) -> Self {
+        Self {
+            column,
+            descending,
+            keep,
+            rows: Vec::new(),
+            read: 0,
+        }
+    }
+
+    fn push(&mut self, row: serde_json::Value) {
+        self.rows.push((self.read, row));
+        self.read += 1;
+        if self.rows.len() >= 2 * self.keep.max(1) {
+            self.cut();
+        }
+    }
+
+    /// Rows held now: at most twice `keep`.
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cut(&mut self) {
+        let (column, descending) = (self.column, self.descending);
+        self.rows.sort_by(|(left_at, left), (right_at, right)| {
+            let ordering = compare_result_rows(left, right, column);
+            let ordering = if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            };
+            ordering.then(left_at.cmp(right_at))
+        });
+        self.rows.truncate(self.keep);
+    }
+
+    fn page(mut self, offset: usize, limit: usize) -> Vec<serde_json::Value> {
+        self.cut();
+        self.rows
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, row)| row)
+            .collect()
+    }
+}
+
 async fn page_jsonl_result(
     state: &AppState,
     id: Uuid,
@@ -664,7 +733,13 @@ async fn page_jsonl_result(
     let mut total_rows = 0_usize;
     let mut filtered_rows = 0_usize;
     let mut page = Vec::with_capacity(limit);
-    let mut sortable = query.sort_column.map(|_| Vec::new());
+    let mut sortable = query.sort_column.map(|column| {
+        TopRows::new(
+            column,
+            query.descending.unwrap_or(false),
+            offset.saturating_add(limit),
+        )
+    });
     while let Some(line) = lines.next_line().await.map_err(ApiError::internal)? {
         if line.trim().is_empty() {
             continue;
@@ -685,20 +760,13 @@ async fn page_jsonl_result(
         })?;
         if let Some(rows) = sortable.as_mut() {
             rows.push(row);
-        } else {
-            if filtered_rows >= offset && page.len() < limit {
-                page.push(row);
-            }
-            filtered_rows += 1;
+        } else if filtered_rows >= offset && page.len() < limit {
+            page.push(row);
         }
+        filtered_rows += 1;
     }
-    if let (Some(column), Some(mut rows)) = (query.sort_column, sortable) {
-        rows.sort_by(|left, right| {
-            let ordering = compare_result_rows(left, right, column);
-            if query.descending.unwrap_or(false) { ordering.reverse() } else { ordering }
-        });
-        filtered_rows = rows.len();
-        page = rows.into_iter().skip(offset).take(limit).collect();
+    if let Some(rows) = sortable {
+        page = rows.page(offset, limit);
     }
     let columns = object
         .get("columns")
@@ -994,7 +1062,15 @@ async fn list_artifacts(
         owned_job(&jobs, id, &principal.id)?;
     }
     let root = artifacts_dir(&state, id);
-    let artifacts = list_artifact_files(&root, id).await?;
+    let known = state
+        .0
+        .artifact_checksums
+        .lock()
+        .await
+        .remove(&id)
+        .unwrap_or_default();
+    let (artifacts, known) = list_artifact_files(&root, id, &known).await?;
+    state.0.artifact_checksums.lock().await.insert(id, known);
     Ok(Json(ArtifactList { artifacts }))
 }
 
@@ -2012,8 +2088,15 @@ fn dependency_failed(jobs: &HashMap<Uuid, StoredJob>, stored: &StoredJob) -> boo
     })
 }
 
-async fn list_artifact_files(root: &Path, id: Uuid) -> Result<Vec<Artifact>, ApiError> {
+/// The artifacts under `root`, and the checksums now known for them: those
+/// in `known` are reused for files whose size and modification time match.
+async fn list_artifact_files(
+    root: &Path,
+    id: Uuid,
+    known: &KnownChecksums,
+) -> Result<(Vec<Artifact>, KnownChecksums), ApiError> {
     let mut artifacts = Vec::new();
+    let mut checksums = KnownChecksums::new();
     let mut directories = vec![(root.to_path_buf(), PathBuf::new())];
     while let Some((directory, relative_directory)) = directories.pop() {
         let Ok(mut entries) = fs::read_dir(&directory).await else {
@@ -2026,22 +2109,37 @@ async fn list_artifact_files(root: &Path, id: Uuid) -> Result<Vec<Artifact>, Api
                 directories.push((entry.path(), relative));
             } else if metadata.is_file() {
                 let name = relative.to_string_lossy().replace('\\', "/");
+                let size = metadata.len();
+                let modified = metadata.modified().ok();
+                let unchanged = |(was_size, was_modified, _): &&(
+                    u64,
+                    Option<std::time::SystemTime>,
+                    String,
+                )| {
+                    *was_size == size && modified.is_some() && *was_modified == modified
+                };
+                let sha256 = if size > MAX_CHECKSUM_ARTIFACT_BYTES {
+                    None
+                } else if let Some((_, _, hash)) = known.get(&name).filter(unchanged) {
+                    Some(hash.clone())
+                } else {
+                    Some(sha256_file(&entry.path()).await?)
+                };
+                if let Some(hash) = &sha256 {
+                    checksums.insert(name.clone(), (size, modified, hash.clone()));
+                }
                 artifacts.push(Artifact {
                     download_url: format!("/v1/jobs/{id}/artifacts/{name}"),
                     name,
-                    size: metadata.len(),
+                    size,
                     media_type: artifact_media_type(&relative).map(str::to_string),
-                    sha256: if metadata.len() <= MAX_CHECKSUM_ARTIFACT_BYTES {
-                        Some(sha256_file(&entry.path()).await?)
-                    } else {
-                        None
-                    },
+                    sha256,
                 });
             }
         }
     }
     artifacts.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(artifacts)
+    Ok((artifacts, checksums))
 }
 
 fn artifact_media_type(path: &Path) -> Option<&'static str> {
@@ -2484,6 +2582,7 @@ async fn cleanup_expired_jobs(state: AppState) {
         for (id, owner_id) in expired {
             state.0.jobs.write().await.remove(&id);
             state.0.event_notifiers.write().await.remove(&id);
+            state.0.artifact_checksums.lock().await.remove(&id);
             let _ = fs::remove_dir_all(job_root(&state, id)).await;
             let _ = fs::remove_dir_all(workspace_dir(&state, &owner_id, id)).await;
         }
@@ -3500,7 +3599,7 @@ mod tests {
             .await
             .expect("artifact");
         let id = uuid::Uuid::new_v4();
-        let artifacts = list_artifact_files(data.path(), id)
+        let (artifacts, _) = list_artifact_files(data.path(), id, &Default::default())
             .await
             .expect("artifact list");
         assert_eq!(artifacts.len(), 1);
@@ -4184,6 +4283,95 @@ mod tests {
         );
         // A Last-Event-ID that is not a number is ignored, as if absent.
         assert_eq!(event_ids(&app, &id, "", Some("x")).await, all);
+    }
+
+    async fn artifact_list(app: &axum::Router, id: &str) -> serde_json::Value {
+        let listed = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/v1/jobs/{id}/artifacts"),
+                Some("alice"),
+                None,
+            ))
+            .await
+            .expect("artifacts");
+        assert_eq!(listed.status(), StatusCode::OK);
+        json_body(listed).await
+    }
+
+    /// Listing artifacts hashed every file up to 64 MiB each time. A file
+    /// whose size and modification time have not changed is not read again.
+    #[tokio::test]
+    async fn listing_artifacts_hashes_each_file_once() {
+        let (app, data) = app().await;
+        let id = job_with_artifact(&app, "x.txt", "first").await;
+        let first = artifact_list(&app, &id).await;
+        let first_hash = first["artifacts"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Different bytes, same size and modification time: still the
+        // first hash, so the file was not read again.
+        let path = data
+            .path()
+            .join("jobs")
+            .join(&id)
+            .join("artifacts")
+            .join("x.txt");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, "FIRST").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            artifact_list(&app, &id).await["artifacts"][0]["sha256"],
+            first_hash
+        );
+
+        // A change of size is noticed.
+        std::fs::write(&path, "second").unwrap();
+        let second = artifact_list(&app, &id).await;
+        let expected = format!("{:x}", <super::Sha256 as super::Digest>::digest(b"second"));
+        assert_eq!(second["artifacts"][0]["sha256"], expected);
+    }
+
+    /// Sorting a large result kept every matching row in memory. TopRows
+    /// keeps at most twice the rows the page needs and gives the same
+    /// rows, in the same order, as a stable sort of them all.
+    #[test]
+    fn sorted_pages_keep_only_the_rows_they_need() {
+        let rows: Vec<serde_json::Value> = (0..500)
+            .map(|n| json!([{ "kind": "integer", "value": (n * 37) % 23 }, { "kind": "integer", "value": n }]))
+            .collect();
+        for descending in [false, true] {
+            for (offset, limit) in [(0, 10), (40, 7), (480, 50), (600, 5)] {
+                let mut top = super::TopRows::new(0, descending, offset + limit);
+                for row in &rows {
+                    top.push(row.clone());
+                    assert!(top.held() <= 2 * (offset + limit).max(1));
+                }
+                let mut all = rows.clone();
+                all.sort_by(|left, right| {
+                    let ordering = super::compare_result_rows(left, right, 0);
+                    if descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    }
+                });
+                let expected: Vec<_> = all.into_iter().skip(offset).take(limit).collect();
+                assert_eq!(
+                    top.page(offset, limit),
+                    expected,
+                    "{descending} {offset} {limit}"
+                );
+            }
+        }
     }
 
     #[test]
