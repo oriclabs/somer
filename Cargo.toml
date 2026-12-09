@@ -11,7 +11,7 @@ resolver = "2"
 version = "0.1.3"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/biolang/somer"
+repository = "https://github.com/oriclabs/somer"
 
 [workspace.dependencies]
 anyhow = "1.0"

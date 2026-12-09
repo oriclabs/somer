@@ -3,9 +3,10 @@
 SOMER runs BioLang jobs for BioLang Studio and Desktop, on your own computer or
 on a lab server, and keeps their output, results and files after the window
 that started them has closed. You run it yourself; documentation is at
-[somer.biolang.dev](https://somer.biolang.dev), built from the `somer-website`
-repository. When `openapi/somer-v1.yaml` changes, run `node sync-openapi.mjs`
-there so the site's API reference follows.
+[somer.biolang.dev](https://somer.biolang.dev), built from the
+[somer-website](https://github.com/oriclabs/somer-website) repository. When
+`openapi/somer-v1.yaml` changes, run `node sync-openapi.mjs` there so the
+site's API reference follows.
 
 The name stands for Scalable Omics Management and Execution Runtime. SOMER is a
 separate program from BioLang: BioLang is one executor (shell commands are
@@ -30,10 +31,11 @@ provide a `userId`, and jobs owned by another identity return `404`.
 
 ## Run locally
 
-From this directory:
+From this directory, with [BioLang](https://biolang.dev) installed (leave out
+the first line if `bl` is on your `PATH`):
 
 ```powershell
-$env:SOMER_BIOLANG_BIN = "C:\work\bio\biolang\target\debug\bl.exe"
+$env:SOMER_BIOLANG_BIN = "C:\tools\bl.exe"
 $env:SOMER_DEV_MODE = "true"
 cargo run -p somer-server
 ```
@@ -134,3 +136,7 @@ and place scheduling behind a queue. The v1 client contract remains unchanged.
 
 See `docs/architecture.md` for topology, trust boundaries, lifecycle, and the
 explicit limits of the current implementation.
+
+## License
+
+Apache-2.0; see `LICENSE`.
